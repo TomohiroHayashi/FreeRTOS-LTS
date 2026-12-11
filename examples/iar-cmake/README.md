@@ -26,5 +26,5 @@ cmake --build build
 ```
 
 - IAR install path: `-DIAR_ROOT=C:/iar/ewarmc-10.10.2` (default in `iccarm.cmake`).
-- Linker script: `CMakeLists.txt` uses the ST `stm32f407xG.icf` shipped with IAR; change it for your device.
+- Linker script: `CMakeLists.txt` uses the generic `generic_cortex.icf` shipped with IAR (device-specific ones such as `linker/ST/*.icf` are not in the Build Tools container); change it for your device.
 - Add other libraries by including their `*FilePaths.cmake`.

@@ -57,7 +57,7 @@ target_link_libraries(lts_libs PUBLIC freertos_config freertos_kernel)
 add_executable(app main.c)
 target_link_libraries(app PRIVATE lts_libs)
 target_link_options(app PRIVATE --cpu=${CPU} --fpu=VFPv4_sp --semihosting
-  --config "${IAR_ROOT}/arm/config/linker/ST/stm32f407xG.icf")
+  --config "${IAR_ROOT}/arm/config/generic_cortex.icf")
 
 # llhttp (3rd party, generated) assigns function pointers to void*; IAR rejects this as
 # Pe513. Downgrade it to a warning for this file only.
