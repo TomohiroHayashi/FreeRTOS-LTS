@@ -1,0 +1,43 @@
+# Temporary experiment: keep iccarm busy in CI so that a local build can be run
+# at the same time with the same IAR cloud license. Delete this branch afterwards.
+name: IAR license overlap test
+
+on:
+  push:
+    branches: [ experiment/iar-license-overlap ]
+  workflow_dispatch:
+    inputs:
+      rounds:
+        description: "clean builds to repeat"
+        default: "20"
+
+env:
+  IAR_LMS_BEARER_TOKEN: ${{ secrets.IAR_LMS_BEARER_TOKEN }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Repeat clean builds
+    runs-on: ubuntu-24.04
+    container: ghcr.io/iarsystems/arm
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Repeat clean builds
+        working-directory: examples/iar-cmake
+        run: |
+          rounds="${{ inputs.rounds || '20' }}"
+          cmake --preset default
+          echo "== START $(date -u +%H:%M:%S)Z  rounds=$rounds"
+          for i in $(seq 1 "$rounds"); do
+            cmake --build --preset default --target clean >/dev/null
+            s=$(date +%s)
+            cmake --build --preset default >out.log 2>&1; rc=$?
+            echo "round $i  $(date -u +%H:%M:%S)Z  $(( $(date +%s) - s ))s  exit=$rc"
+            if [ $rc -ne 0 ]; then grep -iE "licen|Fatal" out.log | head -5; fi
+          done
+          echo "== END $(date -u +%H:%M:%S)Z"
