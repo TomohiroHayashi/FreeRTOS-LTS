@@ -56,8 +56,13 @@ target_link_libraries(lts_libs PUBLIC freertos_config freertos_kernel)
 
 add_executable(app main.c)
 target_link_libraries(app PRIVATE lts_libs)
+# Derive the toolkit directory (.../arm) from the compiler. Do not rely on IAR_ROOT:
+# the IDE configures the project without iccarm.cmake, so IAR_ROOT is empty there.
+get_filename_component(IAR_ARM_BIN_DIR "${CMAKE_C_COMPILER}" DIRECTORY)
+get_filename_component(IAR_ARM_DIR "${IAR_ARM_BIN_DIR}/.." ABSOLUTE)
+
 target_link_options(app PRIVATE --cpu=${CPU} --fpu=VFPv4_sp --semihosting
-  --config "${IAR_ROOT}/arm/config/generic_cortex.icf")
+  --config "${IAR_ARM_DIR}/config/generic_cortex.icf")
 
 # llhttp (3rd party, generated) assigns function pointers to void*; IAR rejects this as
 # Pe513. Downgrade it to a warning for this file only.
