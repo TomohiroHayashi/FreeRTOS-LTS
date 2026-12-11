@@ -24,6 +24,9 @@ jobs:
   build:
     name: Build with iccarm
     runs-on: ubuntu-24.04
+    # A normal run takes about 1.5 minutes. If the IAR license capacity is exhausted,
+    # iccarm waits for capacity (up to 3 days), so fail the job instead of hanging.
+    timeout-minutes: 15
     container: ghcr.io/iarsystems/arm
     steps:
       - name: Checkout (with submodules)
