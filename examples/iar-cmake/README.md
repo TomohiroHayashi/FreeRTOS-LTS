@@ -21,9 +21,14 @@ IAR Build Tools / Embedded Workbench for Arm, CMake 3.21+. Ninja ships with IAR.
 
 ```powershell
 cd examples\iar-cmake
-cmake -S . -B build -G Ninja --toolchain iccarm.cmake -DCMAKE_BUILD_TYPE=Debug
-cmake --build build
+cmake --preset default
+cmake --build --preset default
 ```
+
+`CMakePresets.json` selects Ninja, `iccarm.cmake` and a Debug build, and builds with 4 parallel
+jobs on Windows and Linux (CI). Each `iccarm` run has a fixed start-up cost of about 0.4 s, and on
+a 14-thread Windows PC the full build went from 44 s (`-j1`) to about 27 s (`-j2` to `-j8`); more
+jobs did not help. Override it with `cmake --build --preset default --parallel <N>`.
 
 - IAR install path: `-DIAR_ROOT=C:/iar/ewarmc-10.10.2` (default in `iccarm.cmake`).
 - Linker script: `CMakeLists.txt` uses the generic `generic_cortex.icf` shipped with IAR (device-specific ones such as `linker/ST/*.icf` are not in the Build Tools container); change it for your device.

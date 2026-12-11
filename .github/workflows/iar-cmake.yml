@@ -33,11 +33,11 @@ jobs:
 
       - name: CMake - Configure
         working-directory: examples/iar-cmake
-        run: cmake -G Ninja -B build --toolchain iccarm.cmake -DCMAKE_BUILD_TYPE=Debug
+        run: cmake --preset default
 
       - name: CMake - Build
         working-directory: examples/iar-cmake
-        run: cmake --build build --verbose
+        run: cmake --build --preset default --verbose
 
       - name: Upload app.elf
         uses: actions/upload-artifact@v4
