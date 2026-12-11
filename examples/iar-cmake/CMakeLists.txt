@@ -25,22 +25,26 @@ include(${AWS}/jobs-for-aws-iot-embedded-sdk/jobsFilePaths.cmake)
 include(${AWS}/device-defender-for-aws-iot-embedded-sdk/defenderFilePaths.cmake)
 include(${AWS}/fleet-provisioning-for-aws-iot-embedded-sdk/fleetprovisioningFilePaths.cmake)
 include(${AWS}/sigv4-for-aws-iot-embedded-sdk/sigv4FilePaths.cmake)
+include(${LTS}/corePKCS11/pkcsFilePaths.cmake)
 
 add_library(lts_libs STATIC
   ${MQTT_SOURCES} ${MQTT_SERIALIZER_SOURCES} ${JSON_SOURCES} ${BACKOFF_ALGORITHM_SOURCES}
   ${HTTP_SOURCES} ${CORE_SNTP_SOURCES}
   ${SHADOW_SOURCES} ${JOBS_SOURCES} ${OTA_HANDLER_SOURCES} ${DEFENDER_SOURCES}
-  ${FLEET_PROVISIONING_SOURCES} ${SIGV4_SOURCES})
+  ${FLEET_PROVISIONING_SOURCES} ${SIGV4_SOURCES}
+  # core only: the mbedTLS port (core_pkcs11_mbedtls.c) needs mbedTLS, which is not in this repo
+  ${LTS}/corePKCS11/source/core_pkcs11.c ${LTS}/corePKCS11/source/core_pki_utils.c)
 target_include_directories(lts_libs PUBLIC
   ${MQTT_INCLUDE_PUBLIC_DIRS} ${JSON_INCLUDE_PUBLIC_DIRS} ${BACKOFF_ALGORITHM_INCLUDE_PUBLIC_DIRS}
   ${HTTP_INCLUDE_PUBLIC_DIRS} ${CORE_SNTP_INCLUDE_PUBLIC_DIRS}
   ${SHADOW_INCLUDE_PUBLIC_DIRS} ${JOBS_INCLUDE_PUBLIC_DIRS} ${OTA_HANDLER_INCLUDES}
-  ${DEFENDER_INCLUDE_PUBLIC_DIRS} ${FLEET_PROVISIONING_INCLUDE_PUBLIC_DIRS} ${SIGV4_INCLUDE_PUBLIC_DIRS})
+  ${DEFENDER_INCLUDE_PUBLIC_DIRS} ${FLEET_PROVISIONING_INCLUDE_PUBLIC_DIRS} ${SIGV4_INCLUDE_PUBLIC_DIRS}
+  ${PKCS_INCLUDE_PUBLIC_DIRS})
 target_compile_definitions(lts_libs PUBLIC
   MQTT_DO_NOT_USE_CUSTOM_CONFIG HTTP_DO_NOT_USE_CUSTOM_CONFIG SNTP_DO_NOT_USE_CUSTOM_CONFIG
   SHADOW_DO_NOT_USE_CUSTOM_CONFIG DEFENDER_DO_NOT_USE_CUSTOM_CONFIG
   FLEET_PROVISIONING_DO_NOT_USE_CUSTOM_CONFIG SIGV4_DO_NOT_USE_CUSTOM_CONFIG)
-target_link_libraries(lts_libs PUBLIC freertos_config)
+target_link_libraries(lts_libs PUBLIC freertos_config freertos_kernel)
 
 add_executable(app main.c)
 target_link_libraries(app PRIVATE freertos_kernel lts_libs)
