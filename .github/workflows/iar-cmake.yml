@@ -1,0 +1,49 @@
+name: IAR CMake build
+
+on:
+  push:
+    branches: [ develop ]
+    paths:
+      - 'examples/iar-cmake/**'
+      - '.github/workflows/iar-cmake.yml'
+  pull_request:
+    paths:
+      - 'examples/iar-cmake/**'
+      - '.github/workflows/iar-cmake.yml'
+  workflow_dispatch:
+
+# Cloud license for the IAR build tools. Add it as a repository secret named
+# IAR_LMS_BEARER_TOKEN (Settings > Secrets and variables > Actions).
+env:
+  IAR_LMS_BEARER_TOKEN: ${{ secrets.IAR_LMS_BEARER_TOKEN }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build with iccarm
+    runs-on: ubuntu-24.04
+    # A normal run takes about 1.5 minutes. If the IAR license capacity is exhausted,
+    # iccarm waits for capacity (up to 3 days), so fail the job instead of hanging.
+    timeout-minutes: 15
+    container: ghcr.io/iarsystems/arm
+    steps:
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: CMake - Configure
+        working-directory: examples/iar-cmake
+        run: cmake --preset default
+
+      - name: CMake - Build
+        working-directory: examples/iar-cmake
+        run: cmake --build --preset default --verbose
+
+      - name: Upload app.elf
+        uses: actions/upload-artifact@v4
+        with:
+          name: app.elf
+          path: examples/iar-cmake/build/app.elf
