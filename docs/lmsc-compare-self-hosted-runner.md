@@ -145,6 +145,7 @@ GitHub の Settings、Actions、Runners に、登録した runner が Idle で�
 | 症状 | 確認すること |
 |---|---|
 | ジョブが Queued のまま動かない | Settings、Actions、Runners で runner が Idle になっているか。ラベルに `lmsc-bench` が付いているか。`sudo ./svc.sh status` で動いているか。 |
+| runner が Offline のまま | runner のプロセスが動いていません。まず `sudo ./svc.sh status` で状態を見ます。次に、サービスを止めて `./run.sh` を前面で実行すると、エラーがそのまま画面に出ます（`Listening for Jobs` と出れば接続できています）。サービスのログは `journalctl -u "actions.runner.*" -n 50`、runner 自身のログは `_diag/` の下にあります。よくある原因は、依存ライブラリの不足（ICU など。`installdependencies.sh` を実行したか）、`github.com` への接続の失敗（プロキシや社内ネットワーク）、サービスを起動していないことです。 |
 | 「Run workflow」のボタンが出ない | ワークフローがデフォルトブランチに入っているか。入っていなければ、手順 8 の `gh workflow run` を使います。 |
 | `permission denied while trying to connect to the Docker daemon` | `actions-runner` ユーザーが `docker` グループに入っているか（`id actions-runner`）。入れた後は、サービスを再起動します（`sudo ./svc.sh stop && sudo ./svc.sh start`）。 |
 | `installdependencies.sh` が Ubuntu 26.04 に対応していないと言って止まる | runner が必要とするライブラリ（`libicu` など）を手で入れます。それでも動かない場合は、runner の新しいバージョンが 26.04 に対応するのを待ってください。 |
