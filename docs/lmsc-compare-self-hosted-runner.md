@@ -108,12 +108,20 @@ sudo ./svc.sh start
 sudo ./svc.sh status
 ```
 
-GitHub の Settings、Actions、Runners に、`ubuntu26-lmsc-bench` が Idle で表示されれば登録は完了です。
+GitHub の Settings、Actions、Runners に、登録した runner が Idle で表示されれば登録は完了です。Offline と表示されるときはサービスが動いていません。`sudo ./svc.sh status` で確認します。
+
+その runner の Labels に `lmsc-bench` が付いているかも確認してください。付いていないと、ジョブはどの runner にも割り当てられず、Queued のまま待ちます。後から付けるには、Runners の画面で runner の名前を開き、Labels の歯車から `lmsc-bench` を追加します。
 
 ### 8. ワークフローを実行する
 
-1. GitHub のリポジトリで、Actions、IAR LMSC Tools build time の順に開きます。
-2. Run workflow を押し、`runner` に `self-hosted` を選んで実行します。
+ワークフローが `develop`（デフォルトブランチ）に入っているかで、実行の方法が変わります。
+
+- `develop` に入っている場合: Actions を開き、左の一覧から「IAR LMSC Tools build time」を選びます。右上の「Run workflow」を押し、`runner` に `self-hosted` を選んで実行します。
+- まだ入っていない場合（PR のブランチにだけある場合）: 「Run workflow」のボタンは表示されません。このボタンはデフォルトブランチにあるワークフローにしか出ないためです。`gh` コマンドで、ブランチを指定して実行します。
+
+  ```bash
+  gh workflow run "IAR LMSC Tools build time" --ref <ブランチ名> -f runner=self-hosted -f rounds=5
+  ```
 
 実行が終わったら、Summary ジョブのサマリーを開き、冒頭の表で次の点を確かめてください。
 
@@ -137,6 +145,7 @@ GitHub の Settings、Actions、Runners に、`ubuntu26-lmsc-bench` が Idle で
 | 症状 | 確認すること |
 |---|---|
 | ジョブが Queued のまま動かない | Settings、Actions、Runners で runner が Idle になっているか。ラベルに `lmsc-bench` が付いているか。`sudo ./svc.sh status` で動いているか。 |
+| 「Run workflow」のボタンが出ない | ワークフローがデフォルトブランチに入っているか。入っていなければ、手順 8 の `gh workflow run` を使います。 |
 | `permission denied while trying to connect to the Docker daemon` | `actions-runner` ユーザーが `docker` グループに入っているか（`id actions-runner`）。入れた後は、サービスを再起動します（`sudo ./svc.sh stop && sudo ./svc.sh start`）。 |
 | `installdependencies.sh` が Ubuntu 26.04 に対応していないと言って止まる | runner が必要とするライブラリ（`libicu` など）を手で入れます。それでも動かない場合は、runner の新しいバージョンが 26.04 に対応するのを待ってください。 |
 | コンテナの取得に失敗する | マシンから `ghcr.io` に接続できるか。プロキシの設定が必要な環境か。 |
