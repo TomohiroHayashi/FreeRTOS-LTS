@@ -53,7 +53,7 @@ sudo apt install -y git curl ca-certificates jq
 
 ### 2. Docker Engine を入れる
 
-Docker の公式手順（https://docs.docker.com/engine/install/ubuntu/）に従って、Docker Engine を入れます。入れたら、動作を確認します。
+Docker の公式手順 <https://docs.docker.com/engine/install/ubuntu/> に従って、Docker Engine を入れます。入れたら、動作を確認します。
 
 ```bash
 sudo docker run --rm hello-world
