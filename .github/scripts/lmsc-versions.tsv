@@ -1,0 +1,6 @@
+# version <TAB> .deb URL on updates.iar.com <TAB> SHA-256 of the .deb
+# Every download is checked against the hash; a mismatch stops the run.
+1.13	https://updates.iar.com/FileStore/STANDARD/001/004/393/iar-lmsc-tools_1.13_amd64.deb	41c0eec8b669da7d7704ed652a35aea46d31ff295d3830129e25379d4e5ac113
+1.14	https://updates.iar.com/FileStore/STANDARD/001/004/561/iar-lmsc-tools_1.14_amd64.deb	0bb55aafd8ed02400c494827279149e115fc1b3ae593a4b4841f9073baf99db1
+1.15	https://updates.iar.com/FileStore/STANDARD/001/004/634/iar-lmsc-tools_1.15_amd64.deb	89582df8d4c5c0e72866c160a81060cac9d73be8ebc06a251244bba894583090
+1.16	https://updates.iar.com/FileStore/STANDARD/001/004/652/iar-lmsc-tools_1.16_amd64.deb	4ade30d31771d299b0645ca9abfcaf13a008eb12bc28974cf5fcc7264e3c51a3
