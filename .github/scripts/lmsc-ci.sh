@@ -71,6 +71,13 @@ case "$cmd" in
     note "iccarm sign-on: $(grep -m1 -i 'LMS' "$dir/out.txt" || echo '(no LMS line)')"
     check_daemon
     note "daemon: pid $(cat "$pidfile") $(readlink "/proc/$(cat "$pidfile")/exe")"
+    # Where it ran and with what, for the head of the report.
+    note "os: $(grep -m1 '^PRETTY_NAME=' /etc/os-release | cut -d= -f2 | tr -d '"'), kernel $(uname -r), $(uname -m)"
+    note "cpu: $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | xargs), $(nproc) cores"
+    note "runner: ${RUNNER_NAME:-n/a} (${RUNNER_ENVIRONMENT:-n/a}), image ${ImageVersion:-n/a}"
+    note "iccarm: $(iccarm --version 2>&1 | head -1)"
+    note "cmake: $(cmake --version | head -1), ninja $(ninja --version)"
+    note "iarbuild: $(iarbuild 2>&1 | grep -m1 -o 'Build Utility V[0-9.]*')"
     ;;
 
   time-cmake)

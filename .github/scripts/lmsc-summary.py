@@ -38,7 +38,31 @@ def main():
         return 1
 
     rounds = max(len(m.get("iarbuild", [])) for m in data.values())
+
+    def meta_value(v, key):
+        for line in meta.get(v, []):
+            if line.startswith(key + ": "):
+                return line[len(key) + 2:]
+        return "n/a"
+
+    first = versions[0]
     print("## Build time by LMSC Tools version")
+    print()
+    print("| | |")
+    print("|---|---|")
+    print("| Source | 78 files (FreeRTOS-Kernel, coreMQTT, coreJSON, backoffAlgorithm, coreHTTP, coreSNTP, corePKCS11 core, FreeRTOS-Plus-TCP, AWS IoT SDKs, `examples/iar-cmake/main.c`). List: `examples/iar-cmake/README.md` |")
+    print("| CMake project | `examples/iar-cmake`, preset `default` (Ninja, Debug, 2 jobs), `iccarm` / `iasmarm` through `iccarm.cmake` |")
+    print("| EWARM project | `examples/iar-ewarm/lts_iar.ewp`, `iarbuild lts_iar.ewp -build Debug -parallel 2` |")
+    print("| OS | %s |" % meta_value(first, "os"))
+    print("| Compiler | %s |" % meta_value(first, "iccarm"))
+    print("| Build tools | %s; %s |" % (meta_value(first, "cmake"), meta_value(first, "iarbuild")))
+    print()
+    print("Each LMSC Tools version runs in its own job and a new container. On GitHub-hosted runners every job is also a new VM, so the machine can differ between versions:")
+    print()
+    print("| LMSC Tools | Daemon | Runner | CPU |")
+    print("|---|---|---|---|")
+    for v in versions:
+        print("| %s | %s | %s | %s |" % (v, meta_value(v, "installed").split(", ")[-1], meta_value(v, "runner"), meta_value(v, "cpu")))
     print()
     print("Seconds per clean build, **with the license daemon already running**: average (min-max) over %d rounds." % rounds)
     print("The daemon is started and warmed up in its own step before any timing starts.")
