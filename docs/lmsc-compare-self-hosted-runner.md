@@ -120,7 +120,7 @@ GitHub の Settings、Actions、Runners に、登録した runner が Idle で�
 - まだ入っていない場合（PR のブランチにだけある場合）: 「Run workflow」のボタンは表示されません。このボタンはデフォルトブランチにあるワークフローにしか出ないためです。`gh` コマンドで、ブランチを指定して実行します。
 
   ```bash
-  gh workflow run "IAR LMSC Tools performance benchmark (build time)" --ref <ブランチ名> -f runner=self-hosted -f rounds=5
+  gh workflow run iar-lmsc-compare.yml --ref <ブランチ名> -f runner=self-hosted -f rounds=5
   ```
 
 実行が終わったら、Summary ジョブのサマリーを開き、冒頭の表で次の点を確かめてください。
