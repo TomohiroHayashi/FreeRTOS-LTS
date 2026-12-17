@@ -9,9 +9,9 @@
 #       cold_first (traced) -> warm_second -> restart_state_kept -> iarbuild_after_restart
 #       -> restart_state_removed -> a loop of REPEAT restarts (compile first, iarbuild first)
 #       -> after_idle_<IDLE_SECONDS> (only when IDLE_SECONDS > 0)
-#   VERSION=all ROUNDS=6 lmsc-probe.sh sample <versions.tsv>
-#       cold daemon starts of every version in turn, by iccarm and by iarbuild, connect() traced, plus
-#       curl to every address of the license hosts; prints how often each version waited.
+#   VERSION=all ROUNDS=2 lmsc-probe.sh sample <versions.tsv>
+#       cold iccarm and iarbuild runs of every version, first with the daemon stopped 12 s after
+#       each run (phase A), then 2 s after it (phase B); writes summary.md for the job summary.
 #   FROM=1.13 VERSION=1.16 lmsc-probe.sh upgrade <versions.tsv>
 #       install FROM, build, install VERSION over it, build with the old daemon still running,
 #       restart the daemon, build again. VERSION equal to FROM is the control (same version again).
@@ -223,13 +223,17 @@ case "$scenario" in
     ;;
 
   sample)
-    # How often does a cold daemon start wait, per version? All versions in one job, taken in turn
-    # (1.13, 1.14, 1.15, 1.16, 1.13, ...) so that a slow period of the network hits them alike.
-    # Each version, each round: a cold iccarm (one compile) and a cold iarbuild, the daemon stopped
-    # before each and that version's daemon binary put in place, connect() traced to see which
-    # address the daemon used first. curl to every address of the license hosts in each round shows
-    # whether the same wait happens without LMSC.
-    ROUNDS=${ROUNDS:-6}
+    # Reproduces the wait and its absence in one job, on every version.
+    # The IAR docs (Capacity): capacity used by a process whose connection is lost is kept for one
+    # minute, and a process with no capacity available waits for it. The token has capacity 2.
+    # Phase A, release: after each iccarm or iarbuild, the daemon keeps running HOLD_A s (12) before
+    #   it is stopped. It has time for its second connection (6-7 s after it starts). Expect no wait.
+    # Phase B, early stop: the daemon is stopped HOLD_B s (2) after the client exits, before that
+    #   connection. Hypothesis: the capacity is not given back and is held for a minute, so the next
+    #   runs wait once two are held.
+    # Each sample: stop the daemon, put that version's daemon binary in place, run the client with
+    # connect() traced (to see whether the daemon made its second port 443 connection), time it.
+    ROUNDS=${ROUNDS:-2}; HOLD_A=${HOLD_A:-12}; HOLD_B=${HOLD_B:-2}; COOLDOWN=${COOLDOWN:-65}
     versions=$(grep -vE '^(#|$)' "$tsv" | cut -f1)
     # The workflow restores the .deb files into DEB_CACHE from actions/cache. Download the missing
     # ones at once: one at a time took about 2.5 min each. install_version checks every hash.
@@ -242,15 +246,10 @@ case "$scenario" in
       mkdir -p "/opt/lmsc-bin/$v"; cp /opt/iar/lmsc/lmsc-daemon "/opt/lmsc-bin/$v/"
     done
     kill_daemon
-    hosts="license.cloud.iar.com telemetry.prd.sdc.cloud.iar.com token-exchange.prd.sdc.cloud.iar.com"
-    # DNS gives one address per lookup and rotates it, so collect the set over several lookups.
-    ips=$(for i in $(seq 1 10); do for h in $hosts; do getent ahostsv4 "$h" | awk '{print $1}'; done; done | sort -u | tr '\n' ' ')
-    say "addresses of the license hosts over 10 lookups: $ips"
-    # <kind> <command...>: stop the daemon, run the command with connect() traced, time it.
-    # Prints the address of the daemon's first port 443 connect and the gap until the next one.
+    # <phase> <hold seconds> <kind> <command...>
     sample_one() {
-      local kind=$1 t s e sp top first gap k0 k1 d1; shift
-      k0=$(now); kill_daemon > /dev/null; k1=$(now)
+      local phase=$1 hold=$2 kind=$3 t s e sp top n2 sec; shift 3
+      kill_daemon > /dev/null
       cp "/opt/lmsc-bin/$v/lmsc-daemon" /opt/iar/lmsc/lmsc-daemon
       t=$out/strace-sample.txt
       s=$(now)
@@ -260,42 +259,72 @@ case "$scenario" in
       top=$(head -1 "$t" | awk '{print $1}')
       until grep -qE "^$top +[0-9.]+ \+\+\+ exited" "$t" 2> /dev/null; do sleep 0.02; done
       e=$(now)
-      sleep 2   # let the daemon make the connection it starts after the client is served
-      # Stop the daemon first: strace then ends with it. Detaching strace by SIGTERM took about 10 s.
+      sleep "$hold"
+      # Stop the daemon (SIGTERM); strace then ends with it.
       for p in $(daemon_pids); do kill -TERM "$p" 2> /dev/null; done
       for i in $(seq 1 100); do kill -0 "$sp" 2> /dev/null || break; sleep 0.1; done
-      kill -TERM "$sp" 2> /dev/null; wait "$sp" 2> /dev/null; d1=$(now)
-      read -r first gap < <(grep -E 'sin_port=htons\(443\).*inet_addr' "$t" | grep EINPROGRESS \
-        | sed -E 's/^[0-9]+ +([0-9.]+) .*inet_addr\("([^"]*)"\).*/\1 \2/' \
-        | awk 'NR==1 { t=$1; a=$2 } NR==2 { g=$1-t } END { printf "%s %.2f\n", (a?a:"none"), (NR>1?g:-1) }')
-      rm -f "$t"
-      say "sample round=$r version=$v kind=$kind seconds=$(dur "$s" "$e") first443=$first next_connect_after=${gap}s (stop daemon $(dur "$k0" "$k1") s, after client $(dur "$e" "$d1") s)"
-      printf 'sample,%s,%s,%s,%s,%s\n' "$v" "$kind" "$r" "$(dur "$s" "$e")" "$first" >> "$csv"
+      kill -TERM "$sp" 2> /dev/null; wait "$sp" 2> /dev/null
+      # Did the daemon connect to the license service after the client exited (strace -ttt and
+      # date +%s.%N use the same clock)? A report that gives the capacity back would be such a connect.
+      n2=$(grep -E 'sin_port=htons\(443\).*inet_addr' "$t" | grep EINPROGRESS | awk '{print $2}' \
+        | awk -v e="$e" '$1 > e { yes=1 } END { print (yes ? "yes" : "no") }')
+      rm -f "$t"; sec=$(dur "$s" "$e")
+      say "$phase round=$r version=$v $kind: $sec s, daemon stopped $hold s after it, daemon connected after the run: $n2"
+      printf 'sample,%s,%s,%s,%s,%s,%s\n' "$phase" "$v" "$kind" "$r" "$sec" "$n2" >> "$csv"
     }
-    for r in $(seq 1 "$ROUNDS"); do
-      say "== round $r of $ROUNDS"
-      for v in $versions; do
-        sample_one iccarm bash -c compile_cmd
-        sample_one iarbuild bash -c build_cmd
-      done
-      for ip in $ips; do
-        for h in $hosts; do
-          res=$(curl -sS -o /dev/null --max-time 90 --resolve "$h:443:$ip" -w '%{time_connect} %{time_appconnect} %{time_total} %{http_code}' "https://$h/" 2>&1 | tail -1)
-          say "curl round=$r host=$h ip=$ip connect/tls/total/http: $res"
-          printf 'curl,%s,%s,%s,%s\n' "$h" "$r" "$(echo "$res" | awk '{print $3}')" "$ip" >> "$csv"
+    run_phase() { # <phase> <hold seconds>
+      for r in $(seq 1 "$ROUNDS"); do
+        for v in $versions; do
+          sample_one "$1" "$2" iccarm bash -c compile_cmd
+          sample_one "$1" "$2" iarbuild bash -c build_cmd
         done
       done
-    done
-    say "== summary: cold daemon start, per version and client (iccarm waits at 5 s or more, iarbuild at 20 s or more)"
-    awk -F, '$1=="sample" { k=$2" "$3; lim=($3=="iarbuild")?20:5; n[k]++; if ($5+0>m[k]) m[k]=$5; if ($5+0>=lim) { w[k]++; ws[k]=ws[k]" "$5"s@"$6 } else { sum[k]+=$5; ok[k]++ } }
-      END { for (k in n) printf "  %s: %d samples, %d waited (%s ), max %.2f s, mean of the rest %.2f s\n", k, n[k], w[k]+0, ws[k], m[k], (ok[k]?sum[k]/ok[k]:0) }' "$csv" | sort | tee -a "$log"
-    say "== summary: curl per host and address (total time; slow is 5 s or more)"
-    awk -F, '$1=="curl" { k=$2" "$5; n[k]++; if ($4+0>m[k]) m[k]=$4; if ($4+0>=5) w[k]++ }
-      END { for (k in n) printf "  %s: %d tries, %d slow, max %.2f s\n", k, n[k], w[k]+0, m[k] }' "$csv" | sort | tee -a "$log"
-    if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-      { echo '## LMSC cold daemon start: how often does it wait?'; echo; echo '```'
-        sed -n '/^== summary/,$p' "$log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-    fi
+    }
+    say "== waiting $COOLDOWN s so that capacity held by an earlier run is free"; sleep "$COOLDOWN"
+    say "== phase A: the daemon is stopped $HOLD_A s after each client exits"
+    run_phase A "$HOLD_A"
+    say "== waiting $COOLDOWN s between the phases"; sleep "$COOLDOWN"
+    say "== phase B: the daemon is stopped $HOLD_B s after each client exits"
+    run_phase B "$HOLD_B"
+    # Summary. A run waited when it took 5 s or more (iccarm, normally under 1 s) or 20 s or more
+    # (iarbuild, normally about 7 s).
+    table() { # <phase>: one Markdown row per version and client
+      awk -F, -v ph="$1" '$1=="sample" && $2==ph { k=$3" | `"$4"`"; lim=($4=="iarbuild")?20:5; n[k]++
+          if ($6+0>m[k]) m[k]=$6; if ($6+0>=lim) w[k]++; else { ok[k]++; sum[k]+=$6 } if ($7=="yes") c[k]++ }
+        END { for (k in n) printf "| %s | %d | **%d** | %s | %.1f s | %d of %d |\n", k, n[k], w[k]+0,
+          (ok[k] ? sprintf("%.1f s", sum[k]/ok[k]) : "-"), m[k], c[k]+0, n[k] }' "$csv" | sort
+    }
+    count() { awk -F, -v ph="$1" '$1=="sample" && $2==ph { n++; lim=($4=="iarbuild")?20:5; if ($6+0>=lim) w++ } END { printf "%d of %d", w+0, n+0 }' "$csv"; }
+    {
+      echo "## LMSC: does the next build wait when the daemon stops right after a build?"
+      echo
+      echo "**Result:** phase A (daemon stopped ${HOLD_A} s after each run): **$(count A) runs waited**. Phase B (daemon stopped ${HOLD_B} s after each run): **$(count B) runs waited**."
+      echo
+      echo "**What was tested.** One job, LMSC Tools $(echo $versions | sed 's/ /, /g'), each with a cold \`iccarm\` (one small compile) and a cold \`iarbuild\` (EWARM project), ${ROUNDS} rounds per phase. The daemon is stopped (SIGTERM) before each run. Token capacity: 2."
+      echo
+      echo "- **Phase A, release given:** the daemon keeps running ${HOLD_A} s after the client exits. It has time to connect to the license service again after the run (it does so 6-7 s after it starts)."
+      echo "- **Phase B, early stop (the hypothesis):** the daemon is stopped ${HOLD_B} s after the client exits, before it would connect again. If the capacity it used is not given back, the license service keeps it for one minute (IAR docs, Capacity), and a run that finds both units held waits."
+      echo
+      echo "A run counts as waited at 5 s or more for \`iccarm\` (normally under 1 s) and 20 s or more for \`iarbuild\` (normally about 7 s). ${COOLDOWN} s pass before each phase so that no capacity is held from before."
+      for ph in A B; do
+        echo
+        [ "$ph" = A ] && echo "### Phase A: daemon stopped ${HOLD_A} s after each run" || echo "### Phase B: daemon stopped ${HOLD_B} s after each run"
+        echo
+        echo "| LMSC Tools | Client | Runs | Waited | Mean time when it did not wait | Longest | Daemon connected after the run |"
+        echo "|---|---|---|---|---|---|---|"
+        table "$ph"
+      done
+      echo
+      echo "<details><summary>Every run, in order</summary>"
+      echo
+      echo "| Phase | Round | LMSC Tools | Client | Seconds | Daemon connected after the run |"
+      echo "|---|---|---|---|---|---|"
+      awk -F, '$1=="sample" { printf "| %s | %s | %s | `%s` | %s | %s |\n", $2, $5, $3, $4, $6, $7 }' "$csv"
+      echo
+      echo "</details>"
+    } > "$out/summary.md"
+    cat "$out/summary.md" | tee -a "$log"
+    [ -n "${GITHUB_STEP_SUMMARY:-}" ] && cat "$out/summary.md" >> "$GITHUB_STEP_SUMMARY"
     ;;
 
   *) echo "unknown scenario: $scenario" >&2; exit 2 ;;
