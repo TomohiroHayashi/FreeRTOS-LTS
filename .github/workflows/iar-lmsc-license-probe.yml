@@ -19,7 +19,7 @@ on:
   workflow_dispatch:
     inputs:
       scenario:
-        description: 'sample: cold daemon starts of every version in turn, ROUNDS times (default, about 15 min). discover: where the daemon keeps its state and what each step costs. upgrade: install a newer LMSC Tools over 1.13 and build. both: run the two.'
+        description: 'sample: cold daemon starts of every version in turn, by iccarm and by iarbuild, ROUNDS times (default). discover: where the daemon keeps its state and what each step costs. upgrade: install a newer LMSC Tools over 1.13 and build. both: run the two.'
         type: choice
         options: [sample, both, discover, upgrade]
         default: sample
@@ -55,9 +55,11 @@ jobs:
     container: ghcr.io/iarsystems/arm
     env:
       VERSION: all
-      ROUNDS: '12'
+      ROUNDS: '6'
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
       - name: Probe
         run: bash .github/scripts/lmsc-probe.sh sample .github/scripts/lmsc-versions.tsv
       - uses: actions/upload-artifact@v4

@@ -9,8 +9,8 @@
 #       cold_first (traced) -> warm_second -> restart_state_kept -> iarbuild_after_restart
 #       -> restart_state_removed -> a loop of REPEAT restarts (compile first, iarbuild first)
 #       -> after_idle_<IDLE_SECONDS> (only when IDLE_SECONDS > 0)
-#   VERSION=all ROUNDS=12 lmsc-probe.sh sample <versions.tsv>
-#       cold daemon starts of every version in turn, each a compile with connect() traced, plus
+#   VERSION=all ROUNDS=6 lmsc-probe.sh sample <versions.tsv>
+#       cold daemon starts of every version in turn, by iccarm and by iarbuild, connect() traced, plus
 #       curl to every address of the license hosts; prints how often each version waited.
 #   FROM=1.13 VERSION=1.16 lmsc-probe.sh upgrade <versions.tsv>
 #       install FROM, build, install VERSION over it, build with the old daemon still running,
@@ -70,8 +70,8 @@ install_version() { # <version>; a running daemon is left alone on purpose
   local v=$1 url sha deb
   IFS=$'\t' read -r _ url sha < <(grep -P "^${v//./\\.}\t" "$tsv")
   [ -n "${url:-}" ] || { say "no entry for $v in $tsv"; exit 1; }
-  deb=$(mktemp -d)/iar-lmsc-tools_${v}_amd64.deb
-  curl -fsSL -o "$deb" "$url" && echo "$sha  $deb" | sha256sum -c - > /dev/null || { say "download or checksum failed for $v"; exit 1; }
+  deb=${DEB_CACHE:-$(mktemp -d)}/iar-lmsc-tools_${v}_amd64.deb
+  { [ -s "$deb" ] || curl -fsSL -o "$deb" "$url"; } && echo "$sha  $deb" | sha256sum -c - > /dev/null || { say "download or checksum failed for $v"; exit 1; }
   dpkg -i --force-downgrade "$deb" > /dev/null 2>&1 || { say "dpkg failed for $v"; exit 1; }
   say "installed: $(dpkg-query -W -f='${Package} ${Version}' iar-lmsc-tools), $(lmsc-daemon --version 2>&1 | tail -1)"
 }
@@ -225,53 +225,67 @@ case "$scenario" in
   sample)
     # How often does a cold daemon start wait, per version? All versions in one job, taken in turn
     # (1.13, 1.14, 1.15, 1.16, 1.13, ...) so that a slow period of the network hits them alike.
-    # Each sample: stop the daemon, put that version's daemon binary in place, one compile with
-    # only connect() traced (to see which address the daemon used first). curl to every address
-    # of the license hosts in each round shows whether the same wait happens without LMSC.
-    ROUNDS=${ROUNDS:-12}
+    # Each version, each round: a cold iccarm (one compile) and a cold iarbuild, the daemon stopped
+    # before each and that version's daemon binary put in place, connect() traced to see which
+    # address the daemon used first. curl to every address of the license hosts in each round shows
+    # whether the same wait happens without LMSC.
+    ROUNDS=${ROUNDS:-6}
     versions=$(grep -vE '^(#|$)' "$tsv" | cut -f1)
+    # Download every .deb at once: one at a time took about 2.5 min each.
+    export DEB_CACHE=$(mktemp -d)
+    s=$(now)
+    grep -vE '^(#|$)' "$tsv" | { while IFS=$'\t' read -r v url _; do curl -fsSL -o "$DEB_CACHE/iar-lmsc-tools_${v}_amd64.deb" "$url" & done; wait; }
+    say "downloaded $(ls "$DEB_CACHE" | wc -l) packages in $(dur "$s" "$(now)") s"
     for v in $versions; do
       install_version "$v"
       mkdir -p "/opt/lmsc-bin/$v"; cp /opt/iar/lmsc/lmsc-daemon "/opt/lmsc-bin/$v/"
     done
     kill_daemon
     hosts="license.cloud.iar.com telemetry.prd.sdc.cloud.iar.com token-exchange.prd.sdc.cloud.iar.com"
-    for h in $hosts; do say "addresses of $h: $(getent ahostsv4 "$h" | awk '{print $1}' | sort -u | tr '\n' ' ')"; done
+    # DNS gives one address per lookup and rotates it, so collect the set over several lookups.
+    ips=$(for i in $(seq 1 10); do for h in $hosts; do getent ahostsv4 "$h" | awk '{print $1}'; done; done | sort -u | tr '\n' ' ')
+    say "addresses of the license hosts over 10 lookups: $ips"
+    # <kind> <command...>: stop the daemon, run the command with connect() traced, time it.
+    # Prints the address of the daemon's first port 443 connect and the gap until the next one.
+    sample_one() {
+      local kind=$1 t s e sp top first gap k0 k1 d1; shift
+      k0=$(now); kill_daemon > /dev/null; k1=$(now)
+      cp "/opt/lmsc-bin/$v/lmsc-daemon" /opt/iar/lmsc/lmsc-daemon
+      t=$out/strace-sample.txt
+      s=$(now)
+      strace -f -ttt -e trace=connect -o "$t" timeout 300 "$@" > /dev/null 2>&1 &
+      sp=$!
+      until [ -s "$t" ]; do sleep 0.02; done
+      top=$(head -1 "$t" | awk '{print $1}')
+      until grep -qE "^$top +[0-9.]+ \+\+\+ exited" "$t" 2> /dev/null; do sleep 0.02; done
+      e=$(now)
+      sleep 2   # let the daemon make the connection it starts after the client is served
+      kill -TERM "$sp" 2> /dev/null; wait "$sp" 2> /dev/null; d1=$(now)
+      read -r first gap < <(grep -E 'sin_port=htons\(443\).*inet_addr' "$t" | grep EINPROGRESS \
+        | sed -E 's/^[0-9]+ +([0-9.]+) .*inet_addr\("([^"]*)"\).*/\1 \2/' \
+        | awk 'NR==1 { t=$1; a=$2 } NR==2 { g=$1-t } END { printf "%s %.2f\n", (a?a:"none"), (NR>1?g:-1) }')
+      rm -f "$t"
+      say "sample round=$r version=$v kind=$kind seconds=$(dur "$s" "$e") first443=$first next_connect_after=${gap}s (stop daemon $(dur "$k0" "$k1") s, after client $(dur "$e" "$d1") s)"
+      printf 'sample,%s,%s,%s,%s,%s\n' "$v" "$kind" "$r" "$(dur "$s" "$e")" "$first" >> "$csv"
+    }
     for r in $(seq 1 "$ROUNDS"); do
       say "== round $r of $ROUNDS"
       for v in $versions; do
-        kill_daemon > /dev/null
-        cp "/opt/lmsc-bin/$v/lmsc-daemon" /opt/iar/lmsc/lmsc-daemon
-        t=$out/strace-sample.txt; d=$(mktemp -d); echo 'int x;' > "$d/t.c"
-        s=$(now)
-        strace -f -ttt -e trace=connect -o "$t" timeout 300 iccarm "$d/t.c" -o "$d/t.o" > /dev/null 2>&1 &
-        sp=$!
-        until [ -s "$t" ]; do sleep 0.02; done
-        top=$(head -1 "$t" | awk '{print $1}')
-        until grep -qE "^$top +[0-9.]+ \+\+\+ exited" "$t" 2> /dev/null; do sleep 0.02; done
-        e=$(now)
-        sleep 2   # let the daemon finish the connections it starts after the compile
-        kill -TERM "$sp" 2> /dev/null; wait "$sp" 2> /dev/null
-        # IPv4 port 443 connects: the first address, and the gap until the next connect.
-        read -r first gap < <(grep -E 'sin_port=htons\(443\).*inet_addr' "$t" | grep EINPROGRESS \
-          | sed -E 's/^[0-9]+ +([0-9.]+) .*inet_addr\("([^"]*)"\).*/\1 \2/' \
-          | awk 'NR==1 { t=$1; a=$2 } NR==2 { g=$1-t } END { printf "%s %.2f\n", (a?a:"none"), (NR>1?g:-1) }')
-        rm -f "$t"
-        say "sample round=$r version=$v seconds=$(dur "$s" "$e") first443=$first next_connect_after=${gap}s"
-        printf 'sample,%s,%s,%s,%s\n' "$v" "$r" "$(dur "$s" "$e")" "$first" >> "$csv"
+        sample_one iccarm bash -c compile_cmd
+        sample_one iarbuild bash -c build_cmd
       done
-      for h in $hosts; do
-        for ip in $(getent ahostsv4 "$h" | awk '{print $1}' | sort -u); do
+      for ip in $ips; do
+        for h in $hosts; do
           res=$(curl -sS -o /dev/null --max-time 90 --resolve "$h:443:$ip" -w '%{time_connect} %{time_appconnect} %{time_total} %{http_code}' "https://$h/" 2>&1 | tail -1)
           say "curl round=$r host=$h ip=$ip connect/tls/total/http: $res"
           printf 'curl,%s,%s,%s,%s\n' "$h" "$r" "$(echo "$res" | awk '{print $3}')" "$ip" >> "$csv"
         done
       done
     done
-    say "== summary: compile after a cold daemon start, per version (a wait is 5 s or more)"
-    awk -F, '$1=="sample" { n[$2]++; s[$2]=s[$2]" "$4; if ($4+0>m[$2]) m[$2]=$4; if ($4+0>=5) { w[$2]++; ws[$2]=ws[$2]" "$4"s@"$5 } }
-      END { for (v in n) printf "  %s: %d samples, %d waited (%s ), max %.2f s\n", v, n[v], w[v]+0, ws[v], m[v] }' "$csv" | sort | tee -a "$log"
-    say "== summary: curl to each address (total time; slow is 5 s or more)"
+    say "== summary: cold daemon start, per version and client (iccarm waits at 5 s or more, iarbuild at 20 s or more)"
+    awk -F, '$1=="sample" { k=$2" "$3; lim=($3=="iarbuild")?20:5; n[k]++; if ($5+0>m[k]) m[k]=$5; if ($5+0>=lim) { w[k]++; ws[k]=ws[k]" "$5"s@"$6 } else { sum[k]+=$5; ok[k]++ } }
+      END { for (k in n) printf "  %s: %d samples, %d waited (%s ), max %.2f s, mean of the rest %.2f s\n", k, n[k], w[k]+0, ws[k], m[k], (ok[k]?sum[k]/ok[k]:0) }' "$csv" | sort | tee -a "$log"
+    say "== summary: curl per host and address (total time; slow is 5 s or more)"
     awk -F, '$1=="curl" { k=$2" "$5; n[k]++; if ($4+0>m[k]) m[k]=$4; if ($4+0>=5) w[k]++ }
       END { for (k in n) printf "  %s: %d tries, %d slow, max %.2f s\n", k, n[k], w[k]+0, m[k] }' "$csv" | sort | tee -a "$log"
     if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
