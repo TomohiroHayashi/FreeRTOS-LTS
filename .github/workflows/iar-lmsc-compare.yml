@@ -1,0 +1,102 @@
+name: IAR LMSC Tools performance benchmark (build time)
+
+run-name: Performance benchmark, ${{ inputs.runner || 'github-hosted' }}, ${{ inputs.rounds || '5' }} rounds
+
+# Performance benchmark: compares the build time of the iar-cmake (CMake) and iar-ewarm (iarbuild) projects across
+# IAR LMSC Tools versions. The table is in the summary of the run. It is not part of the
+# regular CI: it runs on demand and when this comparison itself changes.
+#
+# Per version, in separate steps: install LMSC Tools, start the license daemon (warm-up),
+# then time the builds with the daemon running. A last job collects the results.
+on:
+  workflow_dispatch:
+    inputs:
+      rounds:
+        description: 'Timed builds per tool and version (each starts from a clean build directory).'
+        default: '5'
+        required: true
+      runner:
+        description: 'github-hosted: a new VM per job. self-hosted: your own machine (labels self-hosted, linux, lmsc-bench), the same one for every version. See docs/lmsc-compare-self-hosted-runner.md.'
+        type: choice
+        options: [github-hosted, self-hosted]
+        default: github-hosted
+  pull_request:
+    paths:
+      - '.github/workflows/iar-lmsc-compare.yml'
+      - '.github/scripts/lmsc-ci.sh'
+      - '.github/scripts/lmsc-summary.py'
+      - '.github/scripts/lmsc-versions.tsv'
+      - 'examples/iar-ewarm/**'
+
+env:
+  IAR_LMS_BEARER_TOKEN: ${{ secrets.IAR_LMS_BEARER_TOKEN }}
+  ROUNDS: ${{ inputs.rounds || '5' }}
+
+permissions:
+  contents: read
+
+# One run at a time: parallel runs share the license capacity.
+concurrency:
+  group: iar-lmsc-compare
+  cancel-in-progress: false
+
+jobs:
+  time:
+    name: Benchmark with LMSC Tools ${{ matrix.version }}
+    runs-on: ${{ inputs.runner == 'self-hosted' && fromJSON('["self-hosted","linux","lmsc-bench"]') || 'ubuntu-24.04' }}
+    # Runs one after another so the jobs do not compete for license capacity. If the capacity is
+    # exhausted iccarm waits for it (up to 3 days), so fail the job instead of hanging.
+    timeout-minutes: 30
+    container: ghcr.io/iarsystems/arm
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        version: ['1.13', '1.14', '1.15', '1.16']
+    env:
+      VERSION: ${{ matrix.version }}
+    steps:
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install LMSC Tools ${{ matrix.version }}
+        run: bash .github/scripts/lmsc-ci.sh install .github/scripts/lmsc-versions.tsv
+
+      - name: Start the license daemon (not timed as build)
+        run: bash .github/scripts/lmsc-ci.sh warmup
+
+      - name: Time the CMake build
+        run: bash .github/scripts/lmsc-ci.sh time-cmake "$ROUNDS"
+
+      - name: Time the iarbuild build (EWARM project)
+        run: bash .github/scripts/lmsc-ci.sh time-iarbuild "$ROUNDS"
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lmsc-results-${{ matrix.version }}
+          path: lmsc-results/
+          if-no-files-found: ignore
+
+  summary:
+    name: Benchmark report (all versions)
+    needs: time
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download results
+        uses: actions/download-artifact@v4
+        with:
+          pattern: lmsc-results-*
+          path: results
+          merge-multiple: true
+
+      - name: Write the benchmark report
+        run: python3 .github/scripts/lmsc-summary.py results | tee -a "$GITHUB_STEP_SUMMARY"
