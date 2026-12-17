@@ -67,7 +67,7 @@ case "$cmd" in
     s=$(now)
     iccarm "$dir/t.c" -o "$dir/t.o" > "$dir/out.txt" 2>&1
     e=$(now)
-    record daemon_startup 1 "$(awk -v a="$s" -v b="$e" 'BEGIN { printf "%.1f", b-a }')"
+    record daemon_startup 1 "$(awk -v a="$s" -v b="$e" 'BEGIN { printf "%.2f", b-a }')"
     note "iccarm sign-on: $(grep -m1 -i 'LMS' "$dir/out.txt" || echo '(no LMS line)')"
     check_daemon
     note "daemon: pid $(cat "$pidfile") $(readlink "/proc/$(cat "$pidfile")/exe")"

@@ -18,16 +18,20 @@ def version_key(v):
 def fmt(values):
     if not values:
         return "n/a"
-    return "%.1f (%.1f-%.1f)" % (statistics.mean(values), min(values), max(values))
+    return "%.2f (%.2f-%.2f)" % (statistics.mean(values), min(values), max(values))
 
 
 def main():
     root = sys.argv[1]
-    data = defaultdict(lambda: defaultdict(list))   # version -> metric -> [seconds]
+    data = defaultdict(lambda: defaultdict(list))   # version -> metric -> [seconds], in round order
+    by_round = defaultdict(lambda: defaultdict(dict))   # version -> metric -> {round: seconds}
     for path in glob.glob(os.path.join(root, "**", "timings-*.csv"), recursive=True):
         for row in csv.reader(open(path, encoding="utf-8")):
             if len(row) == 4:
-                data[row[0]][row[1]].append(float(row[3]))
+                by_round[row[0]][row[1]][int(row[2])] = float(row[3])
+    for v, metrics in by_round.items():
+        for metric, rows in metrics.items():
+            data[v][metric] = [rows[r] for r in sorted(rows)]
     meta = {}
     for path in glob.glob(os.path.join(root, "**", "meta-*.txt"), recursive=True):
         meta[os.path.basename(path)[5:-4]] = open(path, encoding="utf-8").read().strip().splitlines()
@@ -75,6 +79,24 @@ def main():
         print("| %s | %s | %s | %s | %s |" % (v, fmt(m.get("cmake_configure", [])), fmt(m.get("cmake_build", [])),
                                                fmt(total), fmt(m.get("iarbuild", []))))
     print()
+    print("### Each round")
+    print()
+    print("Seconds for every round, in the order they ran. CMake total is configure plus build.")
+    print()
+    cols = list(range(1, rounds + 1))
+    for title, getter in (
+        ("CMake total", lambda v: {r: by_round[v]["cmake_configure"].get(r, 0) + by_round[v]["cmake_build"][r]
+                                   for r in by_round[v]["cmake_build"]}),
+        ("iarbuild (EWARM project)", lambda v: by_round[v]["iarbuild"]),
+    ):
+        print("**%s**" % title)
+        print()
+        print("| LMSC Tools | " + " | ".join("Round %d" % r for r in cols) + " |")
+        print("|---|" + "---:|" * len(cols))
+        for v in versions:
+            vals = getter(v)
+            print("| %s | " % v + " | ".join("%.2f" % vals[r] if r in vals else "n/a" for r in cols) + " |")
+        print()
     print("### Daemon start (first compile after the daemon starts)")
     print()
     print("One measurement per version. It includes the license check and depends on the license")
@@ -84,7 +106,7 @@ def main():
     print("|---|---:|")
     for v in versions:
         s = data[v].get("daemon_startup", [])
-        print("| %s | %s |" % (v, "%.1f" % s[0] if s else "n/a"))
+        print("| %s | %s |" % (v, "%.2f" % s[0] if s else "n/a"))
     print()
     print("### What ran")
     print()
