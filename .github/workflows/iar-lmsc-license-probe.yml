@@ -1,13 +1,21 @@
 name: IAR LMSC license probe (build wait after a license check)
 
-run-name: License probe, ${{ inputs.scenario }}, ${{ inputs.runner }}, idle ${{ inputs.idle_seconds }} s
+run-name: License probe, ${{ inputs.scenario || 'both' }}, ${{ inputs.runner || 'self-hosted' }}, idle ${{ inputs.idle_seconds || '150' }} s
 
 # Diagnostic run for this report: with iarbuild on Linux, the build starts only after a wait of
 # about two minutes once the LMSC daemon is on 1.16. The guess is that a trigger (an LMSC Tools
 # upgrade, for example) makes the daemon forget its cached license check and do it again, and
 # that this check is slow. This workflow looks for the trigger and for where the time goes.
 # It is not the build-time benchmark (iar-lmsc-compare.yml) and runs only on demand.
+# A push to the probe branch runs it with the defaults below; that is also how GitHub learns of a
+# workflow that is not on the default branch yet, so that it can be started by hand.
 on:
+  push:
+    branches: [feature/iar-lmsc-license-probe]
+    paths:
+      - '.github/workflows/iar-lmsc-license-probe.yml'
+      - '.github/scripts/lmsc-probe.sh'
+      - '.github/scripts/lmsc-probe-report.py'
   workflow_dispatch:
     inputs:
       scenario:
@@ -27,7 +35,7 @@ on:
 
 env:
   IAR_LMS_BEARER_TOKEN: ${{ secrets.IAR_LMS_BEARER_TOKEN }}
-  IDLE_SECONDS: ${{ inputs.idle_seconds }}
+  IDLE_SECONDS: ${{ inputs.idle_seconds || '150' }}
 
 permissions:
   contents: read
@@ -40,9 +48,9 @@ concurrency:
 
 jobs:
   discover:
-    if: inputs.scenario == 'both' || inputs.scenario == 'discover'
+    if: (inputs.scenario || 'both') == 'both' || inputs.scenario == 'discover'
     name: Discover with LMSC Tools ${{ matrix.version }}
-    runs-on: ${{ inputs.runner == 'self-hosted' && fromJSON('["self-hosted","linux","lmsc-bench"]') || 'ubuntu-24.04' }}
+    runs-on: ${{ (inputs.runner || 'self-hosted') == 'self-hosted' && fromJSON('["self-hosted","linux","lmsc-bench"]') || 'ubuntu-24.04' }}
     timeout-minutes: 45
     container: ghcr.io/iarsystems/arm
     strategy:
@@ -68,11 +76,11 @@ jobs:
           if-no-files-found: ignore
 
   upgrade:
-    if: always() && (inputs.scenario == 'both' || inputs.scenario == 'upgrade')
+    if: always() && ((inputs.scenario || 'both') == 'both' || inputs.scenario == 'upgrade')
     name: Upgrade 1.13 to ${{ matrix.version }}
     needs: discover
     # Run after the discover jobs, and also when only this scenario was chosen.
-    runs-on: ${{ inputs.runner == 'self-hosted' && fromJSON('["self-hosted","linux","lmsc-bench"]') || 'ubuntu-24.04' }}
+    runs-on: ${{ (inputs.runner || 'self-hosted') == 'self-hosted' && fromJSON('["self-hosted","linux","lmsc-bench"]') || 'ubuntu-24.04' }}
     timeout-minutes: 45
     container: ghcr.io/iarsystems/arm
     strategy:
