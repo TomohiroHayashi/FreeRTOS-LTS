@@ -282,72 +282,62 @@ case "$scenario" in
     say "== waiting $COOLDOWN s between the phases"; sleep "$COOLDOWN"
     say "== phase B: the daemon is stopped $HOLD_B s after each client exits"
     run_phase B "$HOLD_B"
-    # A run waited when it took 5 s or more (iccarm; under 2.5 s in every run without a wait so far)
-    # or 10 s or more (iarbuild; 7.1 s or less in every run without a wait so far).
-    table() { # <phase>: one Markdown row per version and tool
-      awk -F, -v ph="$1" '$1=="sample" && $2==ph { k=$3" | `"$4"`"; lim=($4=="iarbuild")?10:5; n[k]++
-          if ($6+0>=lim) { w[k]++; wl[k]=wl[k] (wl[k]?", ":"") sprintf("%.1f s", $6) } else { ok[k]++; sum[k]+=$6 } }
-        END { for (k in n) printf "| %s | %d | %s | **%d** | %s |\n", k, n[k],
-          (ok[k] ? sprintf("%.1f s", sum[k]/ok[k]) : "- (every run waited)"), w[k]+0, (wl[k] ? wl[k] : "-") }' "$csv" | sort
-    }
-    waited() { awk -F, -v ph="$1" '$1=="sample" && $2==ph { lim=($4=="iarbuild")?10:5; if ($6+0>=lim) w++ } END { print w+0 }' "$csv"; }
-    total() { awk -F, -v ph="$1" '$1=="sample" && $2==ph { n++ } END { print n+0 }' "$csv"; }
-    longest() { awk -F, -v ph="$1" '$1=="sample" && $2==ph && $6+0>m { m=$6+0 } END { printf "%.0f", m }' "$csv"; }
-    wa=$(waited A); wb=$(waited B); vlist=$(echo $versions | sed 's/ /, /g')
+    # A build waited when it took more than 5 s (iccarm; under 2.5 s in every run without a wait so
+    # far) or more than 10 s (iarbuild; 7.1 s or less in every run without a wait so far).
+    W='$1=="sample" { lim=($4=="iarbuild")?10:5; wt=($6+0>lim) }'
+    cnt() { awk -F, -v ph="$1" -v tool="$2" "$W"' $2==ph && (tool=="" || $4==tool) { n++; w+=wt } END { printf "%d of %d", w, n }' "$csv"; }
+    nwait() { awk -F, -v ph="$1" "$W"' $2==ph { w+=wt } END { print w+0 }' "$csv"; }
+    range() { awk -F, -v ph="$1" "$W"' $2==ph && wt { if (!lo || $6+0<lo) lo=$6+0; if ($6+0>hi) hi=$6+0 }
+      $2==ph && $4=="iarbuild" && $6+0>mb { mb=$6+0 }
+      END { if (hi) printf "%.0f s to %.0f s", lo, hi; else printf "none waited (longest `iarbuild`: %.1f s)", mb }' "$csv"; }
+    vrow() { awk -F, -v v="$1" "$W"' $3==v { n[$2]++; w[$2]+=wt } END { printf "%d of %d | %d of %d", w["A"], n["A"], w["B"], n["B"] }' "$csv"; }
+    wa=$(nwait A); wb=$(nwait B); vlist=$(echo $versions | sed 's/ /, /g')
     {
-      echo "## LMSC license wait: daemon stopped right after a build"
-      echo
-      echo "### Result"
-      echo
-      echo "| Case | Runs that waited for a license | Longest run |"
-      echo "|---|---|---|"
-      echo "| **A.** LMSC daemon kept running ${HOLD_A} s after each build | **${wa} of $(total A)** | $(longest A) s |"
-      echo "| **B.** LMSC daemon stopped ${HOLD_B} s after each build | **${wb} of $(total B)** | $(longest B) s |"
+      echo "## LMSC license wait after the daemon stops early"
       echo
       if [ "$wa" -eq 0 ] && [ "$wb" -gt 0 ]; then
-        echo "When the LMSC daemon is stopped right after a build, later builds wait up to about a minute before they start. When it keeps running for a while after the build, they do not wait. LMSC Tools ${vlist} all behave the same."
+        echo "**Result: when the LMSC daemon stops right after a build (case B), the next builds wait up to about a minute for a license. When it keeps running for a while after the build (case A), they do not wait. LMSC Tools ${vlist} behave the same.**"
       else
-        echo "This run did not show a clear difference between A and B; see the tables below."
+        echo "**Result: this run did not show the expected difference (no waits in case A, waits in case B). See the tables below.**"
       fi
       echo
-      echo "### What was tested"
+      echo "### The two cases"
       echo
-      echo "Every IAR compiler or linker process needs one unit of license capacity while it runs. The background process \`lmsc-daemon\` gets it from IAR's cloud license service; an IAR tool starts the daemon when none is running. The token used here has a capacity of 2: two processes at a time. IAR's documentation ([Capacity](https://docs.iar.com/lmsc/en/introduction/how-the-iar-cloud-based-licensing-system-works/capacity.html)) says that a process with no capacity available waits for it, and that capacity used when the connection to the service is lost is kept for one minute and then dropped."
+      echo "Every test run does the same three steps, on LMSC Tools ${vlist}:"
       echo
-      echo "The test asks: if the daemon stops right after a build, does the service keep that build's capacity for a minute, so that the next builds wait?"
+      echo "1. Stop the LMSC daemon, so that the next IAR tool starts a new one."
+      echo "2. Run one IAR tool and time it: \`iccarm\` (compiles one small file) or \`iarbuild\` (builds an EWARM project; it runs the compiler several times and the linker)."
+      echo "3. Stop the daemon with SIGTERM, a fixed time after the tool has exited:"
+      echo "   - **Case A: ${HOLD_A} s after.** The daemon outlives the build, as when it stays in the background on a PC or build agent."
+      echo "   - **Case B: ${HOLD_B} s after.** The daemon ends right after the build, as when a CI job's container is removed as soon as the build is done."
       echo
-      echo "Each run, on each LMSC Tools version (${vlist}):"
+      echo "The only difference between the cases is that delay. Case A runs first (${ROUNDS} rounds of every version and tool), then case B; ${COOLDOWN} s pass before each case so that no license is held from earlier runs. The token has a capacity of 2."
       echo
-      echo "1. Stop the daemon if one is running, so that the next IAR tool starts a new one."
-      echo "2. Run one IAR tool and time it: \`iccarm\` (the compiler, on one small file) or \`iarbuild\` (builds an EWARM project; it runs \`iccarm\` several times and the linker \`ilinkarm\`)."
-      echo "3. Wait ${HOLD_A} s (case A) or ${HOLD_B} s (case B) after the tool exits, then stop the daemon (SIGTERM)."
+      echo "### Results"
       echo
-      echo "Case A runs first, ${ROUNDS} rounds of every version and tool, then case B the same way, with ${COOLDOWN} s before each case so that no capacity is held from earlier runs."
+      echo "A build counts as **waited for a license** when it took more than 5 s for \`iccarm\` (normally under 1 s) or more than 10 s for \`iarbuild\` (normally about 7 s)."
       echo
-      echo "**What the two cases stand for on a real machine.** The daemon normally keeps running after a build. The cases differ only in how soon after a build it stops:"
+      echo "| | \`iccarm\` builds that waited | \`iarbuild\` builds that waited | Time of the builds that waited |"
+      echo "|---|---|---|---|"
+      echo "| **Case A** (daemon stopped ${HOLD_A} s after the build) | $(cnt A iccarm) | $(cnt A iarbuild) | $(range A) |"
+      echo "| **Case B** (daemon stopped ${HOLD_B} s after the build) | $(cnt B iccarm) | $(cnt B iarbuild) | $(range B) |"
       echo
-      echo "- **A, ${HOLD_A} s:** the daemon outlives the build by a while, as on a PC or build agent where it stays in the background and is stopped later, for example at shutdown."
-      echo "- **B, ${HOLD_B} s:** the daemon ends right after a build. On a real machine that happens when something stops it then, for example: a CI job whose container ends as soon as the build is done; restarting or killing the daemon (\`pkill lmsc-daemon\`), shutting down, or rebooting right after a build; or an LMSC Tools reinstall or upgrade, *if* the package stops the running daemon (not checked here)."
+      echo "By LMSC Tools version:"
       echo
-      echo "This run shows that the time between the build and the daemon's stop decides the wait, somewhere between ${HOLD_B} s and ${HOLD_A} s. It does not show which of the examples above happened on a given machine."
+      echo "| LMSC Tools | Case A: builds that waited | Case B: builds that waited |"
+      echo "|---|---|---|"
+      for v in $versions; do echo "| $v | $(vrow "$v") |"; done
       echo
-      echo "### How to read the tables below"
+      echo "### Why case B waits (inferred from IAR's documentation)"
       echo
-      echo "- **Runs:** how many times the tool was run in that case."
-      echo "- **Normal time:** the mean time of the runs that did not wait. A run of \`iccarm\` takes under 1 s, a run of \`iarbuild\` about 7 s; this includes starting the daemon and getting the license."
-      echo "- **Runs that waited:** runs that took 5 s or more (\`iccarm\`) or 10 s or more (\`iarbuild\`). That is the wait for license capacity; no run without a wait has come close to these limits."
-      echo "- **Time of each run that waited:** the whole time of that run, wait included. Waits stop at about a minute, the time IAR's service keeps capacity whose connection was lost."
+      echo "IAR's documentation ([Capacity](https://docs.iar.com/lmsc/en/introduction/how-the-iar-cloud-based-licensing-system-works/capacity.html)) says that a process with no capacity available waits until capacity is available, and that capacity used when the connection to the license service is lost is kept for one minute, then dropped."
       echo
-      for ph in A B; do
-        echo
-        [ "$ph" = A ] && echo "### Case A: daemon kept running ${HOLD_A} s after each build" || echo "### Case B: daemon stopped ${HOLD_B} s after each build"
-        echo
-        echo "| LMSC Tools | IAR tool | Runs | Normal time | Runs that waited | Time of each run that waited |"
-        echo "|---|---|---|---|---|---|"
-        table "$ph"
-      done
+      echo "Each compiler or linker process takes one unit of the token's capacity through the daemon, and the daemon gives it back after the process ends."
       echo
-      echo "<details><summary>Every run, in the order it ran</summary>"
+      echo "- **Case A:** the daemon is still running when the process ends, so it gives the unit back. The next build finds both units free."
+      echo "- **Case B:** the daemon is gone ${HOLD_B} s after the process ends, before it has given the unit back. The license service sees a lost connection and keeps the unit for one minute. Once both units are held this way, the next build waits until one of them is dropped, so a wait lasts only what is left of that minute."
+      echo
+      echo "<details><summary>Every build, in the order it ran</summary>"
       echo
       echo "| Case | Round | LMSC Tools | IAR tool | Seconds |"
       echo "|---|---|---|---|---|"
