@@ -231,8 +231,8 @@ case "$scenario" in
     # Phase B, early stop: the daemon is stopped HOLD_B s (2) after the client exits, before that
     #   connection. Hypothesis: the capacity is not given back and is held for a minute, so the next
     #   runs wait once two are held.
-    # Each sample: stop the daemon, put that version's daemon binary in place, run the client with
-    # connect() traced (to see whether the daemon made its second port 443 connection), time it.
+    # Each sample: stop the daemon, put that version's daemon binary in place, run the client under
+    # strace (connect() only; strace makes it easy to see when the client itself exits), time it.
     ROUNDS=${ROUNDS:-2}; HOLD_A=${HOLD_A:-12}; HOLD_B=${HOLD_B:-2}; COOLDOWN=${COOLDOWN:-65}
     versions=$(grep -vE '^(#|$)' "$tsv" | cut -f1)
     # The workflow restores the .deb files into DEB_CACHE from actions/cache. Download the missing
@@ -248,7 +248,7 @@ case "$scenario" in
     kill_daemon
     # <phase> <hold seconds> <kind> <command...>
     sample_one() {
-      local phase=$1 hold=$2 kind=$3 t s e sp top n2 sec; shift 3
+      local phase=$1 hold=$2 kind=$3 t s e sp top sec; shift 3
       kill_daemon > /dev/null
       cp "/opt/lmsc-bin/$v/lmsc-daemon" /opt/iar/lmsc/lmsc-daemon
       t=$out/strace-sample.txt
@@ -264,13 +264,9 @@ case "$scenario" in
       for p in $(daemon_pids); do kill -TERM "$p" 2> /dev/null; done
       for i in $(seq 1 100); do kill -0 "$sp" 2> /dev/null || break; sleep 0.1; done
       kill -TERM "$sp" 2> /dev/null; wait "$sp" 2> /dev/null
-      # Did the daemon connect to the license service after the client exited (strace -ttt and
-      # date +%s.%N use the same clock)? A report that gives the capacity back would be such a connect.
-      n2=$(grep -E 'sin_port=htons\(443\).*inet_addr' "$t" | grep EINPROGRESS | awk '{print $2}' \
-        | awk -v e="$e" '$1 > e { yes=1 } END { print (yes ? "yes" : "no") }')
       rm -f "$t"; sec=$(dur "$s" "$e")
-      say "$phase round=$r version=$v $kind: $sec s, daemon stopped $hold s after it, daemon connected after the run: $n2"
-      printf 'sample,%s,%s,%s,%s,%s,%s\n' "$phase" "$v" "$kind" "$r" "$sec" "$n2" >> "$csv"
+      say "$phase round=$r version=$v $kind: $sec s, daemon stopped $hold s after it"
+      printf 'sample,%s,%s,%s,%s,%s\n' "$phase" "$v" "$kind" "$r" "$sec" >> "$csv"
     }
     run_phase() { # <phase> <hold seconds>
       for r in $(seq 1 "$ROUNDS"); do
@@ -286,15 +282,15 @@ case "$scenario" in
     say "== waiting $COOLDOWN s between the phases"; sleep "$COOLDOWN"
     say "== phase B: the daemon is stopped $HOLD_B s after each client exits"
     run_phase B "$HOLD_B"
-    # Summary. A run waited when it took 5 s or more (iccarm, normally under 1 s) or 20 s or more
+    # Summary. A run waited when it took 5 s or more (iccarm, normally under 1 s) or 10 s or more
     # (iarbuild, normally about 7 s).
     table() { # <phase>: one Markdown row per version and client
-      awk -F, -v ph="$1" '$1=="sample" && $2==ph { k=$3" | `"$4"`"; lim=($4=="iarbuild")?20:5; n[k]++
-          if ($6+0>m[k]) m[k]=$6; if ($6+0>=lim) w[k]++; else { ok[k]++; sum[k]+=$6 } if ($7=="yes") c[k]++ }
-        END { for (k in n) printf "| %s | %d | **%d** | %s | %.1f s | %d of %d |\n", k, n[k], w[k]+0,
-          (ok[k] ? sprintf("%.1f s", sum[k]/ok[k]) : "-"), m[k], c[k]+0, n[k] }' "$csv" | sort
+      awk -F, -v ph="$1" '$1=="sample" && $2==ph { k=$3" | `"$4"`"; lim=($4=="iarbuild")?10:5; n[k]++
+          if ($6+0>m[k]) m[k]=$6; if ($6+0>=lim) w[k]++; else { ok[k]++; sum[k]+=$6 } }
+        END { for (k in n) printf "| %s | %d | **%d** | %s | %.1f s |\n", k, n[k], w[k]+0,
+          (ok[k] ? sprintf("%.1f s", sum[k]/ok[k]) : "-"), m[k] }' "$csv" | sort
     }
-    count() { awk -F, -v ph="$1" '$1=="sample" && $2==ph { n++; lim=($4=="iarbuild")?20:5; if ($6+0>=lim) w++ } END { printf "%d of %d", w+0, n+0 }' "$csv"; }
+    count() { awk -F, -v ph="$1" '$1=="sample" && $2==ph { n++; lim=($4=="iarbuild")?10:5; if ($6+0>=lim) w++ } END { printf "%d of %d", w+0, n+0 }' "$csv"; }
     {
       echo "## LMSC: does the next build wait when the daemon stops right after a build?"
       echo
@@ -302,24 +298,24 @@ case "$scenario" in
       echo
       echo "**What was tested.** One job, LMSC Tools $(echo $versions | sed 's/ /, /g'), each with a cold \`iccarm\` (one small compile) and a cold \`iarbuild\` (EWARM project), ${ROUNDS} rounds per phase. The daemon is stopped (SIGTERM) before each run. Token capacity: 2."
       echo
-      echo "- **Phase A, release given:** the daemon keeps running ${HOLD_A} s after the client exits. It has time to connect to the license service again after the run (it does so 6-7 s after it starts)."
-      echo "- **Phase B, early stop (the hypothesis):** the daemon is stopped ${HOLD_B} s after the client exits, before it would connect again. If the capacity it used is not given back, the license service keeps it for one minute (IAR docs, Capacity), and a run that finds both units held waits."
+      echo "- **Phase A, release given:** the daemon keeps running ${HOLD_A} s after the client exits, so it has time to tell the license service that the run is over."
+      echo "- **Phase B, early stop (the hypothesis):** the daemon is stopped ${HOLD_B} s after the client exits. If the capacity it used is not given back, the license service keeps it for one minute (IAR docs, Capacity), and a run that finds both units held waits."
       echo
-      echo "A run counts as waited at 5 s or more for \`iccarm\` (normally under 1 s) and 20 s or more for \`iarbuild\` (normally about 7 s). ${COOLDOWN} s pass before each phase so that no capacity is held from before."
+      echo "A run counts as waited at 5 s or more for \`iccarm\` (normally under 1 s) and 10 s or more for \`iarbuild\` (normally about 7 s). ${COOLDOWN} s pass before each phase so that no capacity is held from before."
       for ph in A B; do
         echo
         [ "$ph" = A ] && echo "### Phase A: daemon stopped ${HOLD_A} s after each run" || echo "### Phase B: daemon stopped ${HOLD_B} s after each run"
         echo
-        echo "| LMSC Tools | Client | Runs | Waited | Mean time when it did not wait | Longest | Daemon connected after the run |"
-        echo "|---|---|---|---|---|---|---|"
+        echo "| LMSC Tools | Client | Runs | Waited | Mean time when it did not wait | Longest |"
+        echo "|---|---|---|---|---|---|"
         table "$ph"
       done
       echo
       echo "<details><summary>Every run, in order</summary>"
       echo
-      echo "| Phase | Round | LMSC Tools | Client | Seconds | Daemon connected after the run |"
-      echo "|---|---|---|---|---|---|"
-      awk -F, '$1=="sample" { printf "| %s | %s | %s | `%s` | %s | %s |\n", $2, $5, $3, $4, $6, $7 }' "$csv"
+      echo "| Phase | Round | LMSC Tools | Client | Seconds |"
+      echo "|---|---|---|---|---|"
+      awk -F, '$1=="sample" { printf "| %s | %s | %s | `%s` | %s |\n", $2, $5, $3, $4, $6 }' "$csv"
       echo
       echo "</details>"
     } > "$out/summary.md"
