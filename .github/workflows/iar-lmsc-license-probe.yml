@@ -1,0 +1,115 @@
+name: IAR LMSC license probe (build wait after a license check)
+
+run-name: License probe, ${{ inputs.scenario }}, ${{ inputs.runner }}, idle ${{ inputs.idle_seconds }} s
+
+# Diagnostic run for this report: with iarbuild on Linux, the build starts only after a wait of
+# about two minutes once the LMSC daemon is on 1.16. The guess is that a trigger (an LMSC Tools
+# upgrade, for example) makes the daemon forget its cached license check and do it again, and
+# that this check is slow. This workflow looks for the trigger and for where the time goes.
+# It is not the build-time benchmark (iar-lmsc-compare.yml) and runs only on demand.
+on:
+  workflow_dispatch:
+    inputs:
+      scenario:
+        description: 'discover: where the daemon keeps its state and what each step costs. upgrade: install a newer LMSC Tools over 1.13 and build. both: run the two.'
+        type: choice
+        options: [both, discover, upgrade]
+        default: both
+      idle_seconds:
+        description: 'Idle time in seconds to test (0 skips it). Try 150 to cross a two-minute limit.'
+        default: '150'
+        required: true
+      runner:
+        description: 'github-hosted: a new VM per job. self-hosted: your own machine (labels self-hosted, linux, lmsc-bench).'
+        type: choice
+        options: [self-hosted, github-hosted]
+        default: self-hosted
+
+env:
+  IAR_LMS_BEARER_TOKEN: ${{ secrets.IAR_LMS_BEARER_TOKEN }}
+  IDLE_SECONDS: ${{ inputs.idle_seconds }}
+
+permissions:
+  contents: read
+
+# Its own group: the license capacity is shared with the benchmark, so keep runs one at a time,
+# but do not replace a queued benchmark run.
+concurrency:
+  group: iar-lmsc-license-probe
+  cancel-in-progress: false
+
+jobs:
+  discover:
+    if: inputs.scenario == 'both' || inputs.scenario == 'discover'
+    name: Discover with LMSC Tools ${{ matrix.version }}
+    runs-on: ${{ inputs.runner == 'self-hosted' && fromJSON('["self-hosted","linux","lmsc-bench"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 45
+    container: ghcr.io/iarsystems/arm
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        version: ['1.13', '1.14', '1.15', '1.16']
+    env:
+      VERSION: ${{ matrix.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Probe
+        run: bash .github/scripts/lmsc-probe.sh discover .github/scripts/lmsc-versions.tsv
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: probe-discover-${{ matrix.version }}
+          path: |
+            lmsc-probe/probe-*.csv
+            lmsc-probe/probe-*.txt
+          if-no-files-found: ignore
+
+  upgrade:
+    if: always() && (inputs.scenario == 'both' || inputs.scenario == 'upgrade')
+    name: Upgrade 1.13 to ${{ matrix.version }}
+    needs: discover
+    # Run after the discover jobs, and also when only this scenario was chosen.
+    runs-on: ${{ inputs.runner == 'self-hosted' && fromJSON('["self-hosted","linux","lmsc-bench"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 45
+    container: ghcr.io/iarsystems/arm
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        version: ['1.13', '1.14', '1.15', '1.16']
+    env:
+      VERSION: ${{ matrix.version }}
+      FROM: '1.13'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Probe
+        run: bash .github/scripts/lmsc-probe.sh upgrade .github/scripts/lmsc-versions.tsv
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: probe-upgrade-${{ matrix.version }}
+          path: |
+            lmsc-probe/probe-*.csv
+            lmsc-probe/probe-*.txt
+          if-no-files-found: ignore
+
+  report:
+    name: Probe report (all steps)
+    needs: [discover, upgrade]
+    if: always() && !cancelled()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: probe-*
+          path: results
+          merge-multiple: true
+      - name: Write the probe report
+        run: python3 .github/scripts/lmsc-probe-report.py results | tee -a "$GITHUB_STEP_SUMMARY"
