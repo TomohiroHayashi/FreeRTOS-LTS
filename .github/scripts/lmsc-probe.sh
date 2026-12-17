@@ -231,11 +231,12 @@ case "$scenario" in
     # whether the same wait happens without LMSC.
     ROUNDS=${ROUNDS:-6}
     versions=$(grep -vE '^(#|$)' "$tsv" | cut -f1)
-    # Download every .deb at once: one at a time took about 2.5 min each.
-    export DEB_CACHE=$(mktemp -d)
-    s=$(now)
-    grep -vE '^(#|$)' "$tsv" | { while IFS=$'\t' read -r v url _; do curl -fsSL -o "$DEB_CACHE/iar-lmsc-tools_${v}_amd64.deb" "$url" & done; wait; }
-    say "downloaded $(ls "$DEB_CACHE" | wc -l) packages in $(dur "$s" "$(now)") s"
+    # The workflow restores the .deb files into DEB_CACHE from actions/cache. Download the missing
+    # ones at once: one at a time took about 2.5 min each. install_version checks every hash.
+    DEB_CACHE=$(realpath -m "${DEB_CACHE:-$(mktemp -d)}"); export DEB_CACHE; mkdir -p "$DEB_CACHE"
+    s=$(now); cached=$(ls "$DEB_CACHE" | wc -l)
+    grep -vE '^(#|$)' "$tsv" | { while IFS=$'\t' read -r v url _; do f=$DEB_CACHE/iar-lmsc-tools_${v}_amd64.deb; [ -s "$f" ] || curl -fsSL -o "$f" "$url" & done; wait; }
+    say "packages: $cached from the cache, $(( $(ls "$DEB_CACHE" | wc -l) - cached )) downloaded in $(dur "$s" "$(now)") s"
     for v in $versions; do
       install_version "$v"
       mkdir -p "/opt/lmsc-bin/$v"; cp /opt/iar/lmsc/lmsc-daemon "/opt/lmsc-bin/$v/"
@@ -260,6 +261,9 @@ case "$scenario" in
       until grep -qE "^$top +[0-9.]+ \+\+\+ exited" "$t" 2> /dev/null; do sleep 0.02; done
       e=$(now)
       sleep 2   # let the daemon make the connection it starts after the client is served
+      # Stop the daemon first: strace then ends with it. Detaching strace by SIGTERM took about 10 s.
+      for p in $(daemon_pids); do kill -TERM "$p" 2> /dev/null; done
+      for i in $(seq 1 100); do kill -0 "$sp" 2> /dev/null || break; sleep 0.1; done
       kill -TERM "$sp" 2> /dev/null; wait "$sp" 2> /dev/null; d1=$(now)
       read -r first gap < <(grep -E 'sin_port=htons\(443\).*inet_addr' "$t" | grep EINPROGRESS \
         | sed -E 's/^[0-9]+ +([0-9.]+) .*inet_addr\("([^"]*)"\).*/\1 \2/' \

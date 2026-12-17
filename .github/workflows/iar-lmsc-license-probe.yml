@@ -56,10 +56,17 @@ jobs:
     env:
       VERSION: all
       ROUNDS: '6'
+      DEB_CACHE: lmsc-debs
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+      # updates.iar.com gave about 140 KB/s, 2.5 min per 20 MB package. The key changes when
+      # lmsc-versions.tsv does; the script still checks each package against its SHA-256.
+      - uses: actions/cache@v4
+        with:
+          path: lmsc-debs
+          key: lmsc-debs-${{ hashFiles('.github/scripts/lmsc-versions.tsv') }}
       - name: Probe
         run: bash .github/scripts/lmsc-probe.sh sample .github/scripts/lmsc-versions.tsv
       - uses: actions/upload-artifact@v4
