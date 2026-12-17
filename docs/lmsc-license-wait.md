@@ -25,8 +25,7 @@ counts as waited when it took more than 5 s (`iccarm`, normally under 1 s) or mo
 | Case B (daemon stopped 2 s after the build) | 19 of 24 | 24 of 24 | 9 s to 78 s |
 
 Per version, case A had 0 of 12 waits on each, case B 8, 12, 12 and 11 of 12 (1.13 to 1.16). The data
-is from five runs on 2026-12-17 in PR #3 (runs 49982608987, 49985048143, 49992162511, 49995076973,
-49996622799). `curl` to every address of the license hosts stayed under 1.6 s throughout, so the
+is from five runs on 2026-12-17 in PR #3: [49982608987](https://github.com/TomohiroHayashi/FreeRTOS-LTS/actions/runs/49982608987), [49985048143](https://github.com/TomohiroHayashi/FreeRTOS-LTS/actions/runs/49985048143), [49992162511](https://github.com/TomohiroHayashi/FreeRTOS-LTS/actions/runs/49992162511), [49995076973](https://github.com/TomohiroHayashi/FreeRTOS-LTS/actions/runs/49995076973), [49996622799](https://github.com/TomohiroHayashi/FreeRTOS-LTS/actions/runs/49996622799). `curl` to every address of the license hosts stayed under 1.6 s throughout, so the
 network is not the cause.
 
 ### Mechanism (inferred)
@@ -48,7 +47,7 @@ daemon stops.
 
 - **A CI job in a container.** GitHub Actions ends a job container with `docker rm --force`, which
   sends SIGKILL to every process in it (seen in the job logs of the runs above, and in
-  `actions/runner`, `DockerCommandManager.DockerRemove`). In run 49996622799 the container was removed
+  `actions/runner`, `DockerCommandManager.DockerRemove`). In run [49996622799](https://github.com/TomohiroHayashi/FreeRTOS-LTS/actions/runs/49996622799) the container was removed
   4 s after the last build. A daemon killed with SIGKILL cannot do anything before it ends, so this is
   at least as bad as case B. `docker stop` and Kubernetes send SIGTERM only to the container's main
   process; the daemon is not that process and is killed with SIGKILL when the main process ends.
