@@ -24,7 +24,7 @@ tsv=${1:?versions file}
 version=${VERSION:?VERSION}
 from=${FROM:-$version}
 idle=${IDLE_SECONDS:-0}
-REPEAT=${REPEAT:-3}
+REPEAT=${REPEAT:-5}
 repo=$(pwd)
 out=$(realpath -m "${PROBE_DIR:-lmsc-probe}"); mkdir -p "$out"
 log=$out/probe-$scenario-$version.txt
@@ -93,44 +93,54 @@ changed() { # <before> <after>: paths that are new or changed
   comm -13 "$1" "$2" | cut -f1 | grep -Ev "^($out|/tmp/tmp\.|/tmp/lmsc-)" | sort -u
 }
 
-summarize_trace() { # <strace file>: addresses, times and written paths only
+summarize_trace() { # <strace file> <what>: connections, slow calls, programs and written paths (no contents)
   local t=$1 t0
   t0=$(head -1 "$t" | awk '{print $2}')
-  say "-- network (seconds since the first traced call; DNS is port 53):"
-  grep -E 'connect\(' "$t" | grep -E 'sin6?_port' | sed -E 's/^[0-9]+ +([0-9.]+) .*sin6?_port=htons\(([0-9]+)\).*(inet_addr\("[^"]*"\)|inet_pton\([^)]*\)).*\) = (.*)$/\1 \2 \3 \4/' \
-    | awk -v t0="$t0" '{ printf "  +%.2f s  port %s  %s  -> %s %s %s\n", $1 - t0, $2, $3, $4, $5, $6 }' | redact | head -80 | tee -a "$log"
-  say "-- programs started:"
+  say "-- $2: connections (seconds since the first traced call; port 53 is DNS, 5001 is the daemon):"
+  grep -E 'connect\(' "$t" | grep -E 'sin6?_port' | sed -E 's/^[0-9]+ +([0-9.]+) .*sin6?_port=htons\(([0-9]+)\).*(inet_addr\("[^"]*"\)|"[0-9a-f:]+").*\) += (-?[0-9]+( [A-Z]+)?).*$/\1 \2 \3 \4/' \
+    | awk -v t0="$t0" '{ printf "  +%.2f s  port %s  %s  -> %s %s\n", $1 - t0, $2, $3, $4, $5 }' | redact | head -60 | tee -a "$log"
+  say "-- $2: calls that took 1 s or more (time, call, result, seconds spent):"
+  awk -v t0="$t0" '{ d=$NF; if (d ~ /^<[0-9.]+>$/) { gsub(/[<>]/,"",d); if (d+0 >= 1.0) { n=$0; sub(/^[0-9]+ +[0-9.]+ /,"",n); printf "  +%.2f s  %s  [%s s]\n", $2 - t0, substr(n,1,150), d } } }' "$t" | redact | head -40 | tee -a "$log"
+  say "-- $2: programs started:"
   grep -E 'execve\(' "$t" | grep -v ENOENT | sed -E 's/^[0-9]+ +[0-9.]+ execve\("([^"]*)".*/  \1/' | sort | uniq -c | redact | head -20 | tee -a "$log"
-  say "-- files opened for writing (outside /proc, /dev, /tmp):"
+  say "-- $2: files opened for writing (outside /proc, /dev, /sys and the probe's own /tmp files):"
   grep -E 'openat\(|creat\(' "$t" | grep -E 'O_WRONLY|O_RDWR|O_CREAT' | grep -v ENOENT \
-    | sed -E 's/^[0-9]+ +[0-9.]+ [a-z]+\([^"]*"([^"]*)".*/  \1/' | grep -Ev '^  (/proc|/dev|/tmp|/sys)' | sort -u | redact | head -40 | tee -a "$log"
-  say "-- first call at $(head -1 "$t" | awk '{printf "%.2f", $2 - '"$t0"'}') s, last call at $(tail -1 "$t" | awk '{printf "%.2f", $2 - '"$t0"'}') s"
+    | sed -E 's/^[0-9]+ +[0-9.]+ [a-z]+\([^"]*"([^"]*)".*/  \1/' | grep -Ev '^  (/proc|/dev|/sys|/tmp/tmp\.|/tmp/lmsc-)' | sort -u | redact | head -40 | tee -a "$log"
+  say "-- $2: first call at 0.00 s, last call at $(tail -1 "$t" | awk -v t0="$t0" '{printf "%.2f", $2 - t0}') s"
 }
 
-trace_compile() { # <label>: a compile under strace (slower than an untraced one)
-  local d t s e sp limit top
-  command -v strace > /dev/null || { say "strace is not available, traced compile skipped"; compile "$1"; return; }
-  d=$(mktemp -d); echo 'int x;' > "$d/t.c"; t=$out/strace-$scenario-$version-$1.txt
-  s=$(now); limit=$(( $(date +%s) + 600 ))
-  strace -f -ttt -s 256 -e trace=execve,connect,openat,creat,rename,unlink,unlinkat -o "$t" timeout 900 iccarm "$d/t.c" -o "$d/t.o" > "$d/o.txt" 2>&1 &
+# <label> <what to say> <syscalls to trace> <command...>: run under strace, time it, summarise.
+# The daemon outlives its client and strace follows it, so strace never ends by itself: wait for
+# the line that says the first traced process exited, then let strace detach.
+traced() {
+  local label=$1 what=$2 set=$3 d t s e sp limit top
+  shift 3
+  command -v strace > /dev/null || { say "strace is not available, $label is not traced"; "$@" > /dev/null 2>&1; return; }
+  d=$(mktemp -d); t=$out/strace-$scenario-$version-$label.txt
+  s=$(now); limit=$(( $(date +%s) + 900 ))
+  strace -f -ttt -T -s 64 -e trace="$set" -o "$t" timeout 900 "$@" > "$d/o.txt" 2>&1 &
   sp=$!
-  # The daemon outlives iccarm and strace follows it, so strace never ends by itself: wait for the
-  # line that says the first traced process (timeout, then iccarm) exited.
   until [ -s "$t" ]; do sleep 0.05; done
   top=$(head -1 "$t" | awk '{print $1}')
-  until grep -q "^$top .*+++ exited" "$t" 2> /dev/null; do
+  until grep -qE "^$top +[0-9.]+ \+\+\+ exited" "$t" 2> /dev/null; do
     sleep 0.05
-    [ "$(date +%s)" -gt "$limit" ] && { say "traced compile did not finish in 600 s"; break; }
+    [ "$(date +%s)" -gt "$limit" ] && { say "$label did not finish in 900 s"; break; }
   done
   e=$(now)
   kill -TERM "$sp" 2> /dev/null; wait "$sp" 2> /dev/null   # strace detaches from what it traces on SIGTERM
   sleep 1
-  say "after strace detached: daemon $(daemon_age | tr '\n' ' ')$([ -z "$(daemon_pids)" ] && echo 'is gone')"
-  say "compile[$1, traced]: $(dur "$s" "$e") s, daemon: $(daemon_age | tr '\n' ' ')"
-  rec "$1" "$(dur "$s" "$e")"
-  summarize_trace "$t"
+  say "$what[$label, traced]: $(dur "$s" "$e") s, daemon after strace detached: $(daemon_age | tr '\n' ' ')$([ -z "$(daemon_pids)" ] && echo 'gone')"
+  rec "$label" "$(dur "$s" "$e")"
+  summarize_trace "$t" "$label"
   rm -f "$t"   # the raw trace stays on the machine: it can hold arguments
 }
+
+STRACE_SET=network,poll,ppoll,select,pselect6,epoll_wait,epoll_pwait,nanosleep,clock_nanosleep,execve,openat,creat,rename,unlink,unlinkat
+STRACE_SET_BUILD=network,poll,ppoll,select,pselect6,epoll_wait,epoll_pwait,nanosleep,clock_nanosleep,execve
+
+compile_cmd() { local d; d=$(mktemp -d); echo 'int x;' > "$d/t.c"; iccarm "$d/t.c" -o "$d/t.o"; }
+build_cmd() { cd "$repo/examples/iar-ewarm" && rm -rf Debug && iarbuild lts_iar.ewp -build Debug -parallel 2; }
+export -f compile_cmd build_cmd; export repo
 
 net_baseline() {
   local h
@@ -155,7 +165,7 @@ case "$scenario" in
     find / -xdev \( -path /proc -o -path /sys -o -path /dev -o -path "$repo" -o -path "$out" \) -prune -o \( -iname '*lmsc*' -o -iname '.iar*' -o -iname '*iarlogin*' \) -print 2> /dev/null | grep -v '^/opt/iar/cxarm' | head -40 | tee -a "$log"
     net_baseline
     snap /tmp/lmsc-snap0
-    trace_compile cold_first
+    traced cold_first compile "$STRACE_SET" bash -c compile_cmd
     snap /tmp/lmsc-snap1
     say "-- files new or changed by the first compile (outside /tmp):"
     changed /tmp/lmsc-snap0 /tmp/lmsc-snap1 | grep -v '^/tmp/' | head -60 | tee -a "$log"
@@ -182,8 +192,8 @@ case "$scenario" in
     compile restart_state_removed
     say "== restart loop: $REPEAT times, the daemon stopped each time, then the first call is a compile or an iarbuild"
     for n in $(seq 1 "$REPEAT"); do
-      kill_daemon; compile "loop${n}_compile_first"
-      kill_daemon; build "loop${n}_iarbuild_first"
+      kill_daemon; traced "loop${n}_compile_first" compile "$STRACE_SET" bash -c compile_cmd
+      kill_daemon; traced "loop${n}_iarbuild_first" iarbuild "$STRACE_SET_BUILD" bash -c build_cmd
     done
     if [ "$idle" -gt 0 ]; then
       say "idle for $idle s with the daemon running: $(daemon_age | tr '\n' ' ')"; sleep "$idle"
@@ -200,9 +210,9 @@ case "$scenario" in
     build B_warm_${from}
     install_version "$version"
     say "after the install: daemon pids $(daemon_pids | tr '\n' ' '), exe $(for p in $(daemon_pids); do readlink "/proc/$p/exe"; done)"
-    build C_after_install_old_daemon_alive
+    traced C_after_install_old_daemon_alive iarbuild "$STRACE_SET_BUILD" bash -c build_cmd
     kill_daemon
-    build D_first_build_new_daemon
+    traced D_first_build_new_daemon iarbuild "$STRACE_SET_BUILD" bash -c build_cmd
     build E_warm_${version}
     if [ "$idle" -gt 0 ]; then
       say "idle for $idle s"; sleep "$idle"; build "F_after_idle_${idle}s"
