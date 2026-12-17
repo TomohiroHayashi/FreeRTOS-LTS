@@ -1,6 +1,6 @@
 name: IAR LMSC license probe (build wait after a license check)
 
-run-name: License probe, ${{ inputs.scenario || 'both' }}, ${{ inputs.runner || 'self-hosted' }}, idle ${{ inputs.idle_seconds || '150' }} s
+run-name: License probe, ${{ inputs.scenario || 'sample' }}, ${{ inputs.runner || 'self-hosted' }}, idle ${{ inputs.idle_seconds || '150' }} s
 
 # Diagnostic run for this report: with iarbuild on Linux, the build starts only after a wait of
 # about two minutes once the LMSC daemon is on 1.16. The guess is that a trigger (an LMSC Tools
@@ -19,10 +19,10 @@ on:
   workflow_dispatch:
     inputs:
       scenario:
-        description: 'discover: where the daemon keeps its state and what each step costs. upgrade: install a newer LMSC Tools over 1.13 and build. both: run the two.'
+        description: 'sample: cold daemon starts of every version in turn, ROUNDS times (default, about 15 min). discover: where the daemon keeps its state and what each step costs. upgrade: install a newer LMSC Tools over 1.13 and build. both: run the two.'
         type: choice
-        options: [both, discover, upgrade]
-        default: both
+        options: [sample, both, discover, upgrade]
+        default: sample
       idle_seconds:
         description: 'Idle time in seconds to test (0 skips it). Try 150 to cross a two-minute limit.'
         default: '150'
@@ -47,8 +47,30 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  sample:
+    if: (inputs.scenario || 'sample') == 'sample'
+    name: Cold daemon starts, all versions in turn
+    runs-on: ${{ (inputs.runner || 'self-hosted') == 'self-hosted' && fromJSON('["self-hosted","linux","lmsc-bench"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 60
+    container: ghcr.io/iarsystems/arm
+    env:
+      VERSION: all
+      ROUNDS: '12'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Probe
+        run: bash .github/scripts/lmsc-probe.sh sample .github/scripts/lmsc-versions.tsv
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: probe-sample
+          path: |
+            lmsc-probe/probe-*.csv
+            lmsc-probe/probe-*.txt
+          if-no-files-found: ignore
+
   discover:
-    if: (inputs.scenario || 'both') == 'both' || inputs.scenario == 'discover'
+    if: (inputs.scenario || 'sample') == 'both' || inputs.scenario == 'discover'
     name: Discover with LMSC Tools ${{ matrix.version }}
     runs-on: ${{ (inputs.runner || 'self-hosted') == 'self-hosted' && fromJSON('["self-hosted","linux","lmsc-bench"]') || 'ubuntu-24.04' }}
     timeout-minutes: 45
@@ -76,7 +98,7 @@ jobs:
           if-no-files-found: ignore
 
   upgrade:
-    if: always() && ((inputs.scenario || 'both') == 'both' || inputs.scenario == 'upgrade')
+    if: always() && ((inputs.scenario || 'sample') == 'both' || inputs.scenario == 'upgrade')
     name: Upgrade 1.13 to ${{ matrix.version }}
     needs: discover
     # Run after the discover jobs, and also when only this scenario was chosen.
@@ -109,7 +131,7 @@ jobs:
   report:
     name: Probe report (all steps)
     needs: [discover, upgrade]
-    if: always() && !cancelled()
+    if: always() && !cancelled() && (inputs.scenario || 'sample') != 'sample'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
