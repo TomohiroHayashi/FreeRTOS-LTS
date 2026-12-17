@@ -116,11 +116,11 @@ GitHub の Settings、Actions、Runners に、登録した runner が Idle で�
 
 ワークフローが `develop`（デフォルトブランチ）に入っているかで、実行の方法が変わります。
 
-- `develop` に入っている場合: Actions を開き、左の一覧から「IAR LMSC Tools build time」を選びます。右上の「Run workflow」を押し、`runner` に `self-hosted` を選んで実行します。
+- `develop` に入っている場合: Actions を開き、左の一覧から「IAR LMSC Tools performance benchmark (build time)」を選びます。右上の「Run workflow」を押し、`runner` に `self-hosted` を選んで実行します。
 - まだ入っていない場合（PR のブランチにだけある場合）: 「Run workflow」のボタンは表示されません。このボタンはデフォルトブランチにあるワークフローにしか出ないためです。`gh` コマンドで、ブランチを指定して実行します。
 
   ```bash
-  gh workflow run "IAR LMSC Tools build time" --ref <ブランチ名> -f runner=self-hosted -f rounds=5
+  gh workflow run "IAR LMSC Tools performance benchmark (build time)" --ref <ブランチ名> -f runner=self-hosted -f rounds=5
   ```
 
 実行が終わったら、Summary ジョブのサマリーを開き、冒頭の表で次の点を確かめてください。

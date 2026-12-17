@@ -50,7 +50,10 @@ def main():
         return "n/a"
 
     first = versions[0]
-    print("## Build time by LMSC Tools version")
+    print("## Performance benchmark: build time by LMSC Tools version")
+    print()
+    print("This is a performance benchmark, not a functional test. It measures how long clean builds of the same")
+    print("sources take with each LMSC Tools version. Shorter is faster.")
     print()
     print("| | |")
     print("|---|---|")

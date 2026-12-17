@@ -1,6 +1,8 @@
-name: IAR LMSC Tools build time
+name: IAR LMSC Tools performance benchmark (build time)
 
-# Compares the build time of the iar-cmake (CMake) and iar-ewarm (iarbuild) projects across
+run-name: Performance benchmark, ${{ inputs.runner || 'github-hosted' }}, ${{ inputs.rounds || '5' }} rounds
+
+# Performance benchmark: compares the build time of the iar-cmake (CMake) and iar-ewarm (iarbuild) projects across
 # IAR LMSC Tools versions. The table is in the summary of the run. It is not part of the
 # regular CI: it runs on demand and when this comparison itself changes.
 #
@@ -40,7 +42,7 @@ concurrency:
 
 jobs:
   time:
-    name: LMSC Tools ${{ matrix.version }}
+    name: Benchmark with LMSC Tools ${{ matrix.version }}
     runs-on: ${{ inputs.runner == 'self-hosted' && fromJSON('["self-hosted","linux","lmsc-bench"]') || 'ubuntu-24.04' }}
     # Runs one after another so the jobs do not compete for license capacity. If the capacity is
     # exhausted iccarm waits for it (up to 3 days), so fail the job instead of hanging.
@@ -80,7 +82,7 @@ jobs:
           if-no-files-found: ignore
 
   summary:
-    name: Summary
+    name: Benchmark report (all versions)
     needs: time
     if: always()
     runs-on: ubuntu-24.04
@@ -96,5 +98,5 @@ jobs:
           path: results
           merge-multiple: true
 
-      - name: Write the summary
+      - name: Write the benchmark report
         run: python3 .github/scripts/lmsc-summary.py results | tee -a "$GITHUB_STEP_SUMMARY"
