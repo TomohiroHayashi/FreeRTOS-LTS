@@ -1,0 +1,69 @@
+name: IAR LMSC license probe (wait after the daemon stops early)
+
+run-name: License probe, sample, ${{ inputs.runner || 'self-hosted' }}
+
+# Diagnostic run for this report: with iarbuild on Linux, the build starts only after a wait of
+# about two minutes once the LMSC daemon is on 1.16. This workflow reproduces a wait of up to about
+# a minute, and its absence, in one job: phase A stops the daemon 12 s after each iccarm or iarbuild
+# run, phase B 2 s after it. The job summary gives the result.
+# The other probe scenarios (discover, upgrade) are in iar-lmsc-license-probe-detail.yml.
+# It is not the build-time benchmark (iar-lmsc-compare.yml).
+# A push to the probe branch runs it; that is also how GitHub learns of a workflow that is not on
+# the default branch yet, so that it can be started by hand.
+on:
+  push:
+    branches: [feature/iar-lmsc-license-probe]
+    paths:
+      - '.github/workflows/iar-lmsc-license-probe.yml'
+      - '.github/scripts/lmsc-probe.sh'
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: 'github-hosted: a new VM per job. self-hosted: your own machine (labels self-hosted, linux, lmsc-bench).'
+        type: choice
+        options: [self-hosted, github-hosted]
+        default: self-hosted
+
+env:
+  IAR_LMS_BEARER_TOKEN: ${{ secrets.IAR_LMS_BEARER_TOKEN }}
+
+permissions:
+  contents: read
+
+# Its own group, shared with iar-lmsc-license-probe-detail.yml: the license capacity is shared,
+# so keep probe runs one at a time, but do not replace a queued benchmark run.
+concurrency:
+  group: iar-lmsc-license-probe
+  cancel-in-progress: false
+
+jobs:
+  sample:
+    name: License wait - daemon kept running after each build (A) vs stopped right after it (B)
+    runs-on: ${{ (inputs.runner || 'self-hosted') == 'self-hosted' && fromJSON('["self-hosted","linux","lmsc-bench"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 60
+    container: ghcr.io/iarsystems/arm
+    env:
+      VERSION: all
+      ROUNDS: '2'
+      DEB_CACHE: lmsc-debs
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      # updates.iar.com gave about 140 KB/s, 2.5 min per 20 MB package. The key changes when
+      # lmsc-versions.tsv does; the script still checks each package against its SHA-256.
+      - uses: actions/cache@v4
+        with:
+          path: lmsc-debs
+          key: lmsc-debs-${{ hashFiles('.github/scripts/lmsc-versions.tsv') }}
+      - name: Probe
+        run: bash .github/scripts/lmsc-probe.sh sample .github/scripts/lmsc-versions.tsv
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: probe-sample
+          path: |
+            lmsc-probe/summary.md
+            lmsc-probe/probe-*.csv
+            lmsc-probe/probe-*.txt
+          if-no-files-found: ignore
