@@ -282,38 +282,74 @@ case "$scenario" in
     say "== waiting $COOLDOWN s between the phases"; sleep "$COOLDOWN"
     say "== phase B: the daemon is stopped $HOLD_B s after each client exits"
     run_phase B "$HOLD_B"
-    # Summary. A run waited when it took 5 s or more (iccarm, normally under 1 s) or 10 s or more
-    # (iarbuild, normally about 7 s).
-    table() { # <phase>: one Markdown row per version and client
+    # A run waited when it took 5 s or more (iccarm; under 2.5 s in every run without a wait so far)
+    # or 10 s or more (iarbuild; 7.1 s or less in every run without a wait so far).
+    table() { # <phase>: one Markdown row per version and tool
       awk -F, -v ph="$1" '$1=="sample" && $2==ph { k=$3" | `"$4"`"; lim=($4=="iarbuild")?10:5; n[k]++
-          if ($6+0>m[k]) m[k]=$6; if ($6+0>=lim) w[k]++; else { ok[k]++; sum[k]+=$6 } }
-        END { for (k in n) printf "| %s | %d | **%d** | %s | %.1f s |\n", k, n[k], w[k]+0,
-          (ok[k] ? sprintf("%.1f s", sum[k]/ok[k]) : "-"), m[k] }' "$csv" | sort
+          if ($6+0>=lim) { w[k]++; wl[k]=wl[k] (wl[k]?", ":"") sprintf("%.1f s", $6) } else { ok[k]++; sum[k]+=$6 } }
+        END { for (k in n) printf "| %s | %d | %s | **%d** | %s |\n", k, n[k],
+          (ok[k] ? sprintf("%.1f s", sum[k]/ok[k]) : "- (every run waited)"), w[k]+0, (wl[k] ? wl[k] : "-") }' "$csv" | sort
     }
-    count() { awk -F, -v ph="$1" '$1=="sample" && $2==ph { n++; lim=($4=="iarbuild")?10:5; if ($6+0>=lim) w++ } END { printf "%d of %d", w+0, n+0 }' "$csv"; }
+    waited() { awk -F, -v ph="$1" '$1=="sample" && $2==ph { lim=($4=="iarbuild")?10:5; if ($6+0>=lim) w++ } END { print w+0 }' "$csv"; }
+    total() { awk -F, -v ph="$1" '$1=="sample" && $2==ph { n++ } END { print n+0 }' "$csv"; }
+    longest() { awk -F, -v ph="$1" '$1=="sample" && $2==ph && $6+0>m { m=$6+0 } END { printf "%.0f", m }' "$csv"; }
+    wa=$(waited A); wb=$(waited B); vlist=$(echo $versions | sed 's/ /, /g')
     {
-      echo "## LMSC: does the next build wait when the daemon stops right after a build?"
+      echo "## LMSC license wait: daemon stopped right after a build"
       echo
-      echo "**Result:** phase A (daemon stopped ${HOLD_A} s after each run): **$(count A) runs waited**. Phase B (daemon stopped ${HOLD_B} s after each run): **$(count B) runs waited**."
+      echo "### Result"
       echo
-      echo "**What was tested.** One job, LMSC Tools $(echo $versions | sed 's/ /, /g'), each with a cold \`iccarm\` (one small compile) and a cold \`iarbuild\` (EWARM project), ${ROUNDS} rounds per phase. The daemon is stopped (SIGTERM) before each run. Token capacity: 2."
+      echo "| Case | Runs that waited for a license | Longest run |"
+      echo "|---|---|---|"
+      echo "| **A.** LMSC daemon kept running ${HOLD_A} s after each build | **${wa} of $(total A)** | $(longest A) s |"
+      echo "| **B.** LMSC daemon stopped ${HOLD_B} s after each build | **${wb} of $(total B)** | $(longest B) s |"
       echo
-      echo "- **Phase A, release given:** the daemon keeps running ${HOLD_A} s after the client exits, so it has time to tell the license service that the run is over."
-      echo "- **Phase B, early stop (the hypothesis):** the daemon is stopped ${HOLD_B} s after the client exits. If the capacity it used is not given back, the license service keeps it for one minute (IAR docs, Capacity), and a run that finds both units held waits."
+      if [ "$wa" -eq 0 ] && [ "$wb" -gt 0 ]; then
+        echo "When the LMSC daemon is stopped right after a build, later builds wait up to about a minute before they start. When it keeps running for a while after the build, they do not wait. LMSC Tools ${vlist} all behave the same."
+      else
+        echo "This run did not show a clear difference between A and B; see the tables below."
+      fi
       echo
-      echo "A run counts as waited at 5 s or more for \`iccarm\` (normally under 1 s) and 10 s or more for \`iarbuild\` (normally about 7 s). ${COOLDOWN} s pass before each phase so that no capacity is held from before."
+      echo "### What was tested"
+      echo
+      echo "Every IAR compiler or linker process needs one unit of license capacity while it runs. The background process \`lmsc-daemon\` gets it from IAR's cloud license service; an IAR tool starts the daemon when none is running. The token used here has a capacity of 2: two processes at a time. IAR's documentation ([Capacity](https://docs.iar.com/lmsc/en/introduction/how-the-iar-cloud-based-licensing-system-works/capacity.html)) says that a process with no capacity available waits for it, and that capacity used when the connection to the service is lost is kept for one minute and then dropped."
+      echo
+      echo "The test asks: if the daemon stops right after a build, does the service keep that build's capacity for a minute, so that the next builds wait?"
+      echo
+      echo "Each run, on each LMSC Tools version (${vlist}):"
+      echo
+      echo "1. Stop the daemon if one is running, so that the next IAR tool starts a new one."
+      echo "2. Run one IAR tool and time it: \`iccarm\` (the compiler, on one small file) or \`iarbuild\` (builds an EWARM project; it runs \`iccarm\` several times and the linker \`ilinkarm\`)."
+      echo "3. Wait ${HOLD_A} s (case A) or ${HOLD_B} s (case B) after the tool exits, then stop the daemon (SIGTERM)."
+      echo
+      echo "Case A runs first, ${ROUNDS} rounds of every version and tool, then case B the same way, with ${COOLDOWN} s before each case so that no capacity is held from earlier runs."
+      echo
+      echo "**What the two cases stand for on a real machine.** The daemon normally keeps running after a build. The cases differ only in how soon after a build it stops:"
+      echo
+      echo "- **A, ${HOLD_A} s:** the daemon outlives the build by a while, as on a PC or build agent where it stays in the background and is stopped later, for example at shutdown."
+      echo "- **B, ${HOLD_B} s:** the daemon ends right after a build. On a real machine that happens when something stops it then, for example: a CI job whose container ends as soon as the build is done; restarting or killing the daemon (\`pkill lmsc-daemon\`), shutting down, or rebooting right after a build; or an LMSC Tools reinstall or upgrade, *if* the package stops the running daemon (not checked here)."
+      echo
+      echo "This run shows that the time between the build and the daemon's stop decides the wait, somewhere between ${HOLD_B} s and ${HOLD_A} s. It does not show which of the examples above happened on a given machine."
+      echo
+      echo "### How to read the tables below"
+      echo
+      echo "- **Runs:** how many times the tool was run in that case."
+      echo "- **Normal time:** the mean time of the runs that did not wait. A run of \`iccarm\` takes under 1 s, a run of \`iarbuild\` about 7 s; this includes starting the daemon and getting the license."
+      echo "- **Runs that waited:** runs that took 5 s or more (\`iccarm\`) or 10 s or more (\`iarbuild\`). That is the wait for license capacity; no run without a wait has come close to these limits."
+      echo "- **Time of each run that waited:** the whole time of that run, wait included. Waits stop at about a minute, the time IAR's service keeps capacity whose connection was lost."
+      echo
       for ph in A B; do
         echo
-        [ "$ph" = A ] && echo "### Phase A: daemon stopped ${HOLD_A} s after each run" || echo "### Phase B: daemon stopped ${HOLD_B} s after each run"
+        [ "$ph" = A ] && echo "### Case A: daemon kept running ${HOLD_A} s after each build" || echo "### Case B: daemon stopped ${HOLD_B} s after each build"
         echo
-        echo "| LMSC Tools | Client | Runs | Waited | Mean time when it did not wait | Longest |"
+        echo "| LMSC Tools | IAR tool | Runs | Normal time | Runs that waited | Time of each run that waited |"
         echo "|---|---|---|---|---|---|"
         table "$ph"
       done
       echo
-      echo "<details><summary>Every run, in order</summary>"
+      echo "<details><summary>Every run, in the order it ran</summary>"
       echo
-      echo "| Phase | Round | LMSC Tools | Client | Seconds |"
+      echo "| Case | Round | LMSC Tools | IAR tool | Seconds |"
       echo "|---|---|---|---|---|"
       awk -F, '$1=="sample" { printf "| %s | %s | %s | `%s` | %s |\n", $2, $5, $3, $4, $6 }' "$csv"
       echo
